@@ -78,6 +78,12 @@ const button = (label, onclick, cls = 'btn') => {
   return b;
 };
 
+// Offered in browsers only: pointless inside the app itself, and iPhones cannot install it.
+const canInstall = !window.HisaabAndroid && !/iPhone|iPad|iPod/.test(navigator.userAgent);
+const downloadApp = () => canInstall && h('div', { class: 'get-app' },
+  h('a', { class: 'btn', href: '/hisaab.apk', download: 'Hisaab.apk' }, 'Download the Android app'),
+  h('p', { class: 'hint' }, 'If your phone blocks it, allow installs from your browser, then log in with the same account.'));
+
 function openSheet(title, ...content) {
   const dialog = h('dialog', { 'aria-label': title });
   const close = () => dialog.close();
@@ -170,7 +176,8 @@ function loginPage() {
           if (!state.invite) throw new Error('That is not an invite link');
           await registerPage();
         },
-      }));
+      }),
+    downloadApp());
 }
 async function registerPage() {
   let info = null;
@@ -195,7 +202,8 @@ async function registerPage() {
         showRecovery(r.recovery, () => { history.replaceState(null, '', r.groupId ? `#g=${r.groupId}` : '/'); return start(); });
       },
     }),
-    h('button', { class: 'link', type: 'button', onclick: loginPage }, 'I already have an account'));
+    h('button', { class: 'link', type: 'button', onclick: loginPage }, 'I already have an account'),
+    downloadApp());
 }
 function recoverPage() {
   authPage('Reset your password', 'Use the recovery code you saved when you created your account.',
@@ -238,7 +246,8 @@ function renderHome() {
         ? h('ul', { class: 'list' }, groups.map((g) => h('li', {}, h('button', { class: 'item', type: 'button', onclick: () => { location.hash = `g=${g.id}`; } },
           h('span', { class: 'grow' }, h('strong', {}, g.name), h('span', { class: 'small muted' }, g.members === 1 ? 'Only you' : `${g.members} people`)),
           h('span', { class: 'end' }, balanceText(g.net))))))
-        : h('div', { class: 'empty' }, h('h2', {}, 'Start with a group'), h('p', { class: 'muted' }, 'Make one for your flat, a trip or your friends, then invite them.')))),
+        : h('div', { class: 'empty' }, h('h2', {}, 'Start with a group'), h('p', { class: 'muted' }, 'Make one for your flat, a trip or your friends, then invite them.')),
+      downloadApp())),
     h('div', { class: 'dock' }, h('div', { class: 'wrap' }, button('Join with link', () => joinSheet()), button('New group', newGroupSheet, 'btn main'))));
 }
 function newGroupSheet() {

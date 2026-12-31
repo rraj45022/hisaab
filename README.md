@@ -64,6 +64,9 @@ cd android && ./gradlew assembleRelease
 The APK appears in `android/app/build/outputs/apk/release/`. To skip the address screen, add
 `-PhisaabServer=https://your-address.workers.dev`.
 
+The website offers `public/hisaab.apk` for download. It is built for one server address, so replace it with your
+own build if you host a copy, then run `npm run deploy`.
+
 `android/keystore/` holds the signing key (`hisaab.jks` and `signing.properties`). It is deliberately not in this
 repository; without it the build produces an unsigned APK. Back it up and keep it private: phones only accept updates signed with the same key.
 
