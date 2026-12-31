@@ -1,0 +1,615 @@
+import { normalizeIdentifier, deriveKey } from './identity.js';
+import { toPaise, toInput, rupees, splitEqually, suggestPayments } from './money.js';
+import { parseExpense } from './parse.js';
+import { listen, voiceSupported } from './voice.js';
+
+const app = document.getElementById('app');
+const state = { home: null, group: null, tab: 'expenses', invite: null, setup: null };
+
+// ---------- helpers ----------
+// Builds elements from plain values. Text is always inserted as text, never as HTML.
+function h(tag, props = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'value' || k === 'checked') el[k] = v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  el.append(...children.flat(9).filter((c) => c !== null && c !== undefined && c !== false));
+  return el;
+}
+function micIcon() {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  for (const [k, v] of Object.entries({ viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'aria-hidden': 'true' })) svg.setAttribute(k, v);
+  const path = document.createElementNS(ns, 'path');
+  path.setAttribute('d', 'M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21');
+  svg.append(path);
+  return svg;
+}
+let toastTimer;
+function toast(message) {
+  const el = document.getElementById('toast');
+  // A modal dialog sits above the page, so the toast has to live inside it.
+  (document.querySelector('dialog[open]') || document.body).append(el);
+  el.textContent = message;
+  el.classList.add('on');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('on'), 3500);
+}
+async function api(method, path, body) {
+  let res;
+  try {
+    res = await fetch(`/api${path}`, {
+      method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body && JSON.stringify(body),
+    });
+  } catch { throw new Error('No connection. Check your internet and try again.'); }
+  const data = await res.json().catch(() => ({}));
+  if (res.ok) return data;
+  if (res.status === 401 && state.home) { signedOut(); }
+  throw Object.assign(new Error(data.error || 'Something went wrong. Please try again.'), { status: res.status });
+}
+const post = (path, body = {}) => api('POST', path, body);
+
+// Runs an action once at a time, showing any error where the person is looking.
+function busy(button, fn, errorEl) {
+  return async (e) => {
+    e?.preventDefault();
+    if (button().disabled) return;
+    button().disabled = true;
+    if (errorEl) errorEl.hidden = true;
+    try { await fn(e); } catch (err) {
+      if (errorEl) { errorEl.textContent = err.message; errorEl.hidden = false; } else toast(err.message);
+    } finally { button().disabled = false; }
+  };
+}
+function form({ fields, submit, label }) {
+  const error = h('p', { class: 'error', role: 'alert', hidden: true });
+  const button = h('button', { class: 'btn main wide', type: 'submit' }, label);
+  const el = h('form', { novalidate: true }, fields, error, button);
+  el.addEventListener('submit', busy(() => button, () => submit(Object.fromEntries(new FormData(el))), error));
+  return el;
+}
+const field = (label, props, hint) => h('label', {}, label, h('input', { type: 'text', ...props }), hint && h('span', { class: 'hint' }, h('br'), hint));
+const button = (label, onclick, cls = 'btn') => {
+  const b = h('button', { type: 'button', class: cls }, label);
+  b.addEventListener('click', busy(() => b, async (e) => onclick(e)));
+  return b;
+};
+
+function openSheet(title, ...content) {
+  const dialog = h('dialog', { 'aria-label': title });
+  const close = () => dialog.close();
+  dialog.append(h('div', { class: 'sheet' },
+    h('div', { class: 'sheet-head' }, h('h2', {}, title), h('button', { type: 'button', onclick: close }, 'Close')), content));
+  dialog.addEventListener('close', () => { document.body.append(document.getElementById('toast')); dialog.remove(); });
+  document.body.append(dialog);
+  dialog.showModal();
+  return Object.assign(dialog, { dismiss: close });
+}
+const confirmSheet = (title, message, label, action) => {
+  const s = openSheet(title, h('p', { class: 'heard' }, message), h('div', { class: 'row-btns' },
+    button('Cancel', () => s.dismiss()), button(label, async () => { await action(); s.dismiss(); }, 'btn main')));
+};
+// The Android back button calls this first.
+window.hisaabBack = () => {
+  const open = [...document.querySelectorAll('dialog[open]')].at(-1);
+  if (open) { open.close(); return true; }
+  if (state.group) { location.hash = ''; return true; }
+  return false;
+};
+
+async function copy(value) {
+  if (window.HisaabAndroid) window.HisaabAndroid.copy(value);
+  else await navigator.clipboard.writeText(value);
+  toast('Copied');
+}
+async function share(message) {
+  if (window.HisaabAndroid) window.HisaabAndroid.share(message);
+  else if (navigator.share) await navigator.share({ text: message }).catch(() => {});
+  else await copy(message);
+}
+const today = (daysAgo = 0) => {
+  const d = new Date();
+  d.setDate(d.getDate() - daysAgo);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+function dayLabel(date) {
+  if (date === today()) return 'Today';
+  if (date === today(1)) return 'Yesterday';
+  const [y, m, d] = date.split('-').map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: y === new Date().getFullYear() ? undefined : 'numeric' });
+}
+const inviteToken = (s) => String(s || '').match(/#invite=([0-9a-f]{64})/)?.[1] || null;
+const inviteLink = (token) => `${location.origin}/#invite=${token}`;
+
+// ---------- signing in ----------
+function checkedIdentifier(value) {
+  return normalizeIdentifier(value) || (() => { throw new Error('Enter a valid mobile number or email'); })();
+}
+function checkedPassword(value) {
+  if ((value || '').length < 10) throw new Error('Use at least 10 characters for your password');
+  return value;
+}
+const identifierField = () => field('Mobile number or email', { name: 'identifier', autocomplete: 'username', autocapitalize: 'none', required: true });
+const newPasswordField = (label = 'Password') =>
+  field(label, { name: 'password', type: 'password', autocomplete: 'new-password' }, 'At least 10 characters. A few random words work well.');
+
+function authPage(title, intro, ...content) {
+  document.title = 'Hisaab';
+  app.replaceChildren(
+    h('header', { class: 'cover intro' }, h('div', { class: 'wrap' }, h('h1', {}, 'Hisaab'), h('p', {}, 'Shared expenses, settled fairly'))),
+    h('div', { class: 'auth' }, h('h2', {}, title), intro && h('p', { class: 'muted' }, intro), content));
+}
+function showRecovery(code, next) {
+  const pretty = code.match(/.{4}/g).join('-').toUpperCase();
+  authPage('Save your recovery code', 'If you forget your password, this code is the only way back in. Keep it somewhere safe. It is shown only once.',
+    h('div', { class: 'code' }, pretty),
+    h('div', { class: 'row-btns' }, button('Copy code', () => copy(pretty)), button('I have saved it', next, 'btn main')));
+}
+async function login(values) {
+  const identifier = checkedIdentifier(values.identifier);
+  await post('/login', { identifier, key: await deriveKey(identifier, values.password || '') });
+}
+function loginPage() {
+  authPage('Log in', state.invite && 'Log in to accept your invite.',
+    form({
+      fields: [identifierField(), field('Password', { name: 'password', type: 'password', autocomplete: 'current-password' })],
+      label: 'Log in',
+      submit: async (v) => { await login(v); await start(); },
+    }),
+    h('button', { class: 'link', type: 'button', onclick: recoverPage }, 'Forgot password'), h('br'),
+    state.invite
+      ? h('button', { class: 'link', type: 'button', onclick: registerPage }, 'Create an account instead')
+      : form({
+        fields: [h('h3', { class: 'section' }, 'New here?'), field('Paste your invite link', { name: 'link', autocomplete: 'off' }, 'Someone in your group can send you one.')],
+        label: 'Continue',
+        submit: async (v) => {
+          state.invite = inviteToken(v.link);
+          if (!state.invite) throw new Error('That is not an invite link');
+          await registerPage();
+        },
+      }));
+}
+async function registerPage() {
+  let info = null;
+  if (state.invite) {
+    try { info = await post('/invite', { token: state.invite }); } catch (e) {
+      state.invite = null;
+      loginPage();
+      toast(e.message);
+      return;
+    }
+  }
+  authPage(info ? `Join ${info.group}` : 'Set up Hisaab', info ? 'Create your account to see the shared expenses.' : 'Create the first account. You can invite everyone else after this.',
+    form({
+      fields: [field('Your name', { name: 'name', value: info?.name || '', autocomplete: 'name', maxlength: 40 }), identifierField(), newPasswordField()],
+      label: 'Create account',
+      submit: async (v) => {
+        const identifier = checkedIdentifier(v.identifier);
+        if (!v.name.trim()) throw new Error('Enter your name');
+        const key = await deriveKey(identifier, checkedPassword(v.password));
+        const r = await post('/register', { name: v.name, identifier, key, invite: state.invite || undefined, setupCode: state.setup || undefined });
+        state.invite = state.setup = null;
+        showRecovery(r.recovery, () => { history.replaceState(null, '', r.groupId ? `#g=${r.groupId}` : '/'); return start(); });
+      },
+    }),
+    h('button', { class: 'link', type: 'button', onclick: loginPage }, 'I already have an account'));
+}
+function recoverPage() {
+  authPage('Reset your password', 'Use the recovery code you saved when you created your account.',
+    form({
+      fields: [identifierField(), field('Recovery code', { name: 'recovery', autocomplete: 'off', autocapitalize: 'characters' }), newPasswordField('New password')],
+      label: 'Reset password',
+      submit: async (v) => {
+        const identifier = checkedIdentifier(v.identifier);
+        const r = await post('/recover', { identifier, recovery: v.recovery, key: await deriveKey(identifier, checkedPassword(v.password)) });
+        showRecovery(r.recovery, start);
+      },
+    }),
+    h('button', { class: 'link', type: 'button', onclick: loginPage }, 'Back to log in'));
+}
+function signedOut() {
+  document.querySelectorAll('dialog').forEach((d) => d.close());
+  state.home = state.group = null;
+  history.replaceState(null, '', '/');
+  loginPage();
+}
+
+// ---------- home ----------
+function balanceText(net) {
+  if (!net) return h('span', { class: 'muted' }, 'Settled up');
+  return h('span', { class: `num ${net > 0 ? 'get' : 'owe'}` }, h('span', { class: 'small' }, net > 0 ? 'You get back ' : 'You owe '), rupees(net));
+}
+const summary = (net) => (net === 0 ? 'You are all settled up' : net > 0 ? 'You get back' : 'You owe');
+
+function renderHome() {
+  document.title = 'Hisaab';
+  const { groups } = state.home;
+  const net = groups.reduce((n, g) => n + g.net, 0);
+  app.replaceChildren(
+    h('header', { class: 'cover' }, h('div', { class: 'wrap' },
+      h('div', { class: 'bar' }, h('strong', {}, 'Hisaab'), h('button', { type: 'button', onclick: accountSheet }, 'Account')),
+      h('p', {}, summary(net)), h('div', { class: 'total' }, rupees(net)))),
+    h('main', { class: 'has-dock' }, h('div', { class: 'wrap' },
+      h('h2', { class: 'section' }, 'Groups'),
+      groups.length
+        ? h('ul', { class: 'list' }, groups.map((g) => h('li', {}, h('button', { class: 'item', type: 'button', onclick: () => { location.hash = `g=${g.id}`; } },
+          h('span', { class: 'grow' }, h('strong', {}, g.name), h('span', { class: 'small muted' }, g.members === 1 ? 'Only you' : `${g.members} people`)),
+          h('span', { class: 'end' }, balanceText(g.net))))))
+        : h('div', { class: 'empty' }, h('h2', {}, 'Start with a group'), h('p', { class: 'muted' }, 'Make one for your flat, a trip or your friends, then invite them.')))),
+    h('div', { class: 'dock' }, h('div', { class: 'wrap' }, button('Join with link', () => joinSheet()), button('New group', newGroupSheet, 'btn main'))));
+}
+function newGroupSheet() {
+  const s = openSheet('New group', form({
+    fields: [field('Group name', { name: 'name', maxlength: 50, autocomplete: 'off', placeholder: 'Flat 302' })],
+    label: 'Create group',
+    submit: async (v) => { const g = await post('/groups', v); s.dismiss(); state.tab = 'members'; location.hash = `g=${g.id}`; },
+  }));
+}
+function joinSheet() {
+  const s = openSheet('Join a group', form({
+    fields: [field('Paste your invite link', { name: 'link', autocomplete: 'off' })],
+    label: 'Continue',
+    submit: async (v) => {
+      const token = inviteToken(v.link);
+      if (!token) throw new Error('That is not an invite link');
+      await acceptInvite(token, () => s.dismiss());
+    },
+  }));
+}
+async function acceptInvite(token, before) {
+  const info = await post('/invite', { token });
+  before?.();
+  confirmSheet(`Join ${info.group}?`, `You were added as ${info.name}. You will see every expense in this group.`, 'Join group', async () => {
+    const g = await post('/join', { token });
+    location.hash = `g=${g.id}`;
+  });
+}
+function accountSheet() {
+  const { user } = state.home;
+  const s = openSheet(user.name, h('p', { class: 'muted' }, user.identifier),
+    h('h3', { class: 'section' }, 'Change password'),
+    form({
+      fields: [
+        field('Current password', { name: 'old', type: 'password', autocomplete: 'current-password' }),
+        newPasswordField('New password'),
+      ],
+      label: 'Change password',
+      submit: async (v) => {
+        checkedPassword(v.password);
+        const [oldKey, key] = [await deriveKey(user.identifier, v.old), await deriveKey(user.identifier, v.password)];
+        const r = await post('/password', { oldKey, key });
+        s.dismiss();
+        showRecovery(r.recovery, start);
+      },
+    }),
+    h('p', { class: 'hint' }, 'This also signs you out on every other device.'),
+    h('div', { class: 'row-btns' }, button('Log out', async () => { await post('/logout'); signedOut(); }, 'btn danger')));
+}
+
+// ---------- group ----------
+const member = (id) => state.group.members.find((m) => m.id === id);
+const nameOf = (id) => (id === state.group.me ? 'You' : member(id)?.name || 'Someone');
+const activeMembers = () => state.group.members.filter((m) => m.active);
+
+const TABS = { expenses: 'Expenses', balances: 'Balances', members: 'Members', activity: 'Activity' };
+function renderGroup() {
+  const g = state.group, net = member(g.me).net;
+  document.title = `${g.name} · Hisaab`;
+  app.replaceChildren(
+    h('header', { class: 'cover' }, h('div', { class: 'wrap' },
+      h('div', { class: 'bar' }, h('button', { type: 'button', onclick: () => { location.hash = ''; } }, '‹ Groups')),
+      h('h1', {}, g.name), h('div', { class: 'total' }, rupees(net)), h('p', {}, summary(net)))),
+    h('nav', { class: 'tabs' }, h('div', { class: 'wrap', role: 'tablist' }, Object.entries(TABS).map(([id, label]) =>
+      h('button', { type: 'button', role: 'tab', 'aria-selected': String(state.tab === id), onclick: () => { state.tab = id; renderGroup(); } }, label)))),
+    h('main', { class: 'has-dock' }, h('div', { class: 'wrap' }, { expenses: expensesTab, balances: balancesTab, members: membersTab, activity: activityTab }[state.tab]())),
+    h('div', { class: 'dock' }, h('div', { class: 'wrap' },
+      state.tab === 'members'
+        ? button('Add a person', addMemberSheet, 'btn main')
+        : [button('Type it in', () => expenseSheet()), button([micIcon(), 'Say an expense'], voiceSheet, 'btn main')])));
+}
+function expensesTab() {
+  const g = state.group;
+  if (!g.expenses.length) {
+    return h('div', { class: 'empty' }, h('h2', {}, 'No expenses yet'),
+      h('p', { class: 'muted' }, activeMembers().length > 1 ? 'Tap the mic and say “358 split for Zomato order”.' : 'Add people from the Members tab, then add your first expense.'));
+  }
+  const days = Map.groupBy ? Map.groupBy(g.expenses, (e) => e.date) : g.expenses.reduce((m, e) => m.set(e.date, [...(m.get(e.date) || []), e]), new Map());
+  return [...days].map(([date, items]) => [h('h2', { class: 'date' }, dayLabel(date)), h('ul', { class: 'list' }, items.map(expenseRow))]);
+}
+function expenseRow(e) {
+  const me = state.group.me, mine = e.shares.find((s) => s.memberId === me)?.amount || 0;
+  const effect = (e.paidBy === me ? e.amount : 0) - mine;
+  const payment = e.kind === 'settlement';
+  return h('li', {}, h('button', { class: 'item', type: 'button', onclick: () => detailSheet(e) },
+    h('span', { class: 'grow' },
+      h('strong', {}, payment ? `${nameOf(e.paidBy)} paid ${e.shares[0].memberId === me ? 'you' : nameOf(e.shares[0].memberId)}` : e.description),
+      h('span', { class: 'small muted' }, payment ? 'Settled up' : `${nameOf(e.paidBy)} paid, split ${e.shares.length === 1 ? 'for 1 person' : `${e.shares.length} ways`}`)),
+    h('span', { class: 'end' }, h('span', { class: 'num' }, rupees(e.amount)), h('br'),
+      payment ? null : !mine && e.paidBy !== me
+        ? h('span', { class: 'small muted' }, 'Not involved')
+        : h('span', { class: `small ${effect > 0 ? 'get' : effect < 0 ? 'owe' : 'muted'}` }, effect > 0 ? `You lent ${rupees(effect)}` : effect < 0 ? `Your share ${rupees(effect)}` : 'Only you'))));
+}
+function detailSheet(e) {
+  const g = state.group, payment = e.kind === 'settlement';
+  const canEdit = g.isAdmin || e.createdBy === g.me || e.paidBy === g.me;
+  const s = openSheet(payment ? 'Payment' : e.description,
+    h('div', { class: 'amount num' }, rupees(e.amount)),
+    h('p', { class: 'muted' }, `Paid by ${e.paidBy === g.me ? 'you' : nameOf(e.paidBy)}, ${dayLabel(e.date).replace(/^(Today|Yesterday)$/, (d) => d.toLowerCase())}. Added by ${e.createdBy === g.me ? 'you' : nameOf(e.createdBy)}.`),
+    h('h3', { class: 'section' }, payment ? 'Paid to' : 'Split'),
+    h('ul', { class: 'list' }, e.shares.map((x) => h('li', { class: 'item' }, h('span', { class: 'grow' }, nameOf(x.memberId)), h('span', { class: 'num' }, rupees(x.amount))))),
+    canEdit
+      ? h('div', { class: 'row-btns' },
+        button('Delete', () => {
+          s.dismiss();
+          confirmSheet('Delete this entry?', 'Everyone’s balances will be updated. The deletion shows in Activity.', 'Delete', async () => {
+            await api('DELETE', `/groups/${g.id}/expenses/${e.id}`, {});
+            await refresh();
+            toast('Deleted');
+          });
+        }, 'btn danger'),
+        !payment && button('Edit', () => { s.dismiss(); expenseSheet(e); }, 'btn main'))
+      : h('p', { class: 'hint' }, 'Only the person who added this, the payer or an admin can change it.'));
+  s.querySelector('.amount').classList.replace('amount', 'code');
+}
+function balancesTab() {
+  const g = state.group, payments = suggestPayments(g.members);
+  const people = g.members.filter((m) => m.active || m.net);
+  return [
+    h('h2', { class: 'section' }, 'To settle up'),
+    payments.length
+      ? h('ul', { class: 'list' }, payments.map((p) => h('li', { class: 'item' },
+        h('span', { class: 'grow' }, h('strong', {}, `${nameOf(p.from)} ${p.from === g.me ? 'pay' : 'pays'} ${p.to === g.me ? 'you' : nameOf(p.to)}`), h('span', { class: 'num' }, rupees(p.amount))),
+        h('button', { class: 'mini', type: 'button', onclick: () => settleSheet(p) }, 'Record'))))
+      : h('p', { class: 'muted' }, 'Everyone is settled up.'),
+    h('h2', { class: 'section' }, 'Everyone’s balance'),
+    h('ul', { class: 'list' }, people.map((m) => h('li', { class: 'item' }, h('span', { class: 'grow' }, nameOf(m.id)),
+      m.net ? h('span', { class: `num ${m.net > 0 ? 'get' : 'owe'}` }, h('span', { class: 'small' }, `${m.id === g.me ? (m.net > 0 ? 'get back' : 'owe') : m.net > 0 ? 'gets back' : 'owes'} `), rupees(m.net)) : h('span', { class: 'muted' }, 'Settled')))),
+  ];
+}
+function settleSheet(p) {
+  const id = crypto.randomUUID();
+  const s = openSheet('Record a payment',
+    h('p', { class: 'heard' }, `${nameOf(p.from)} paid ${p.to === state.group.me ? 'you' : nameOf(p.to)}`),
+    form({
+      fields: [
+        h('div', { class: 'amount' }, h('span', { 'aria-hidden': 'true' }, '₹'), h('input', { type: 'text', name: 'amount', inputmode: 'decimal', 'aria-label': 'Amount', value: toInput(p.amount) })),
+        h('p', { class: 'hint' }, 'Hisaab does not move money. Pay by UPI or cash, then record it here.'),
+      ],
+      label: 'Record payment',
+      submit: async (v) => {
+        const amount = toPaise(v.amount);
+        if (!amount) throw new Error('Enter an amount');
+        await api('PUT', `/groups/${state.group.id}/expenses/${id}`, {
+          isNew: true, kind: 'settlement', amount, paidBy: p.from, date: today(), shares: [{ memberId: p.to, amount }],
+        });
+        s.dismiss();
+        await refresh();
+        toast('Payment recorded');
+      },
+    }));
+}
+function membersTab() {
+  const g = state.group;
+  const row = (m) => h('li', {}, h('div', { class: 'item' },
+    h('span', { class: 'grow' }, h('strong', {}, m.id === g.me ? `${m.name} (you)` : m.name),
+      h('span', { class: 'small muted' }, !m.active ? 'No longer in the group' : m.isAdmin ? 'Admin' : m.joined ? 'Joined' : 'Has not joined yet')),
+    m.active && !m.joined && h('button', { class: 'mini', type: 'button', onclick: (e) => busy(() => e.target, () => inviteSheet(m))(e) }, 'Invite'),
+    (g.isAdmin || m.id === g.me) && h('button', { class: 'mini', type: 'button', 'aria-label': `Options for ${m.name}`, onclick: () => memberSheet(m) }, 'Options')));
+  return [h('h2', { class: 'section' }, 'People'), h('ul', { class: 'list' }, [...g.members].sort((a, b) => b.active - a.active).map(row))];
+}
+function memberSheet(m) {
+  const g = state.group, self = m.id === g.me, base = `/groups/${g.id}/members/${m.id}`;
+  const act = (path, body, message) => async () => {
+    await post(`${base}/${path}`, body);
+    s.dismiss();
+    if (self && body.active === false) location.hash = '';
+    else await refresh();
+    toast(message);
+  };
+  const s = openSheet(m.name, h('div', { class: 'row-btns' },
+    m.active && m.joined && !m.isAdmin && g.isAdmin && button('Make admin', act('admin', {}, `${m.name} is now an admin`)),
+    m.active
+      ? button(self ? 'Leave group' : 'Remove from group', act('active', { active: false }, self ? 'You left the group' : `${m.name} was removed`), 'btn danger')
+      : button('Add back', act('active', { active: true }, `${m.name} is back in the group`), 'btn main')),
+  m.active && h('p', { class: 'hint' }, 'Past expenses stay in the group. The balance must be zero first.'));
+}
+function addMemberSheet() {
+  const s = openSheet('Add a person', form({
+    fields: [field('Their name', { name: 'name', maxlength: 40, autocomplete: 'off' }, 'Use the name you would say aloud, so voice can find them.')],
+    label: 'Add and get invite link',
+    submit: async (v) => {
+      const r = await post(`/groups/${state.group.id}/members`, v);
+      s.dismiss();
+      await refresh();
+      showInvite(v.name.trim(), r.token);
+    },
+  }));
+}
+async function inviteSheet(m) {
+  const r = await post(`/groups/${state.group.id}/members/${m.id}/invite`);
+  showInvite(m.name, r.token);
+}
+function showInvite(name, token) {
+  const link = inviteLink(token);
+  openSheet(`Invite ${name}`,
+    h('p', { class: 'heard' }, `Send this link only to ${name}. It works once and expires in 7 days.`),
+    h('div', { class: 'row-btns' }, button('Copy link', () => copy(link)),
+      button('Share', () => share(`Join “${state.group.name}” on Hisaab to split expenses: ${link}`), 'btn main')),
+    h('p', { class: 'hint' }, 'You can already include them in expenses before they join.'));
+}
+function activityTab() {
+  return [h('h2', { class: 'section' }, 'What happened'), h('ul', { class: 'list' }, state.group.activity.map((a) => h('li', { class: 'item' },
+    h('span', { class: 'grow' }, h('span', {}, `${a.actor} ${a.text}`), h('br'),
+      h('span', { class: 'small muted' }, new Date(a.at).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }))))))];
+}
+
+// ---------- adding by voice ----------
+function voiceSheet() {
+  let stop = () => {};
+  const said = h('div', { class: 'said idle', 'aria-live': 'polite' }, '');
+  const mic = h('button', { type: 'button', class: 'mic', 'aria-label': 'Start listening' }, micIcon());
+  const input = h('input', { type: 'text', 'aria-label': 'Type an expense', placeholder: '358 split for Zomato order', maxlength: 200, autocomplete: 'off' });
+  const show = (message, idle) => { said.textContent = message; said.classList.toggle('idle', idle); };
+  const use = (words) => {
+    const draft = parseExpense(words, activeMembers(), state.group.me);
+    s.dismiss();
+    expenseSheet(null, draft, words);
+  };
+  const begin = () => {
+    if (mic.classList.contains('on')) return;
+    mic.classList.add('on');
+    show('Listening…', true);
+    stop = listen({
+      partial: (words) => show(words, false),
+      final: (words) => { mic.classList.remove('on'); use(words); },
+      error: (message) => { mic.classList.remove('on'); show(message, true); },
+    });
+  };
+  mic.addEventListener('click', begin);
+  const s = openSheet('Say an expense', h('div', { class: 'voice' }, said, mic,
+    h('p', { class: 'hint' }, 'Try “Amit paid 1200 for dinner with Priya”'),
+    h('form', { onsubmit: (e) => { e.preventDefault(); if (input.value.trim()) use(input.value.trim()); } }, input, h('button', { class: 'btn', type: 'submit' }, 'Use'))));
+  s.addEventListener('close', () => stop());
+  if (voiceSupported) begin();
+  else show('This browser cannot listen. Type it below, or use Chrome or the Android app.', true);
+}
+
+// ---------- adding and editing ----------
+function expenseSheet(existing, draft, heard) {
+  const g = state.group, id = existing?.id || crypto.randomUUID();
+  // When editing, keep people who have since left if they are part of this expense.
+  const people = g.members.filter((m) => m.active || existing?.shares.some((s) => s.memberId === m.id) || existing?.paidBy === m.id);
+  const included = new Set(existing ? existing.shares.map((s) => s.memberId) : draft?.memberIds || people.map((m) => m.id));
+  const total0 = existing?.amount || draft?.amount || 0;
+  const isEqual = !existing || splitEqually(existing.amount, existing.shares.map((s) => s.memberId))
+    .every((s) => Math.abs(s.amount - existing.shares.find((x) => x.memberId === s.memberId).amount) <= 1);
+  let mode = isEqual ? 'equal' : 'exact';
+  const exact = new Map(existing?.shares.map((s) => [s.memberId, toInput(s.amount)]) || []);
+
+  const amountInput = h('input', { type: 'text', name: 'amount', inputmode: 'decimal', autocomplete: 'off', placeholder: '0', 'aria-label': 'Amount in rupees', value: total0 ? toInput(total0) : '', oninput: () => update() });
+  const list = h('ul', { class: 'people' });
+  const status = h('p', { class: 'hint', 'aria-live': 'polite' });
+  const modes = h('div', { class: 'seg', role: 'group', 'aria-label': 'How to split' }, [['equal', 'Equally'], ['exact', 'Exact amounts']].map(([value, label]) =>
+    h('button', { type: 'button', 'data-mode': value, onclick: () => {
+      if (mode === value) return;
+      mode = value;
+      if (mode === 'exact') { exact.clear(); equalShares().forEach((s) => exact.set(s.memberId, toInput(s.amount))); }
+      draw();
+    } }, label)));
+  const ids = () => people.filter((m) => included.has(m.id)).map((m) => m.id);
+  const equalShares = () => (ids().length ? splitEqually(toPaise(amountInput.value) || 0, ids()) : []);
+  const exactShares = () => people.map((m) => ({ memberId: m.id, amount: toPaise(exact.get(m.id) || '0') })).filter((s) => s.amount !== 0);
+  const cells = new Map();
+
+  function draw() {
+    modes.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.mode === mode)));
+    cells.clear();
+    list.replaceChildren(...people.map((m) => {
+      if (mode === 'exact') {
+        return h('li', {}, h('label', {}, h('span', { class: 'grow' }, nameOf(m.id)),
+          h('input', { type: 'text', inputmode: 'decimal', placeholder: '0', value: exact.get(m.id) || '', oninput: (e) => { exact.set(m.id, e.target.value); update(); } })));
+      }
+      const cell = h('span', { class: 'num' });
+      cells.set(m.id, cell);
+      return h('li', {}, h('label', {},
+        h('input', { type: 'checkbox', checked: included.has(m.id), onchange: (e) => { e.target.checked ? included.add(m.id) : included.delete(m.id); update(); } }),
+        h('span', { class: 'grow' }, nameOf(m.id)), cell));
+    }));
+    update();
+  }
+  function update() {
+    const total = toPaise(amountInput.value) || 0;
+    if (mode === 'equal') {
+      const shares = new Map(equalShares().map((s) => [s.memberId, s.amount]));
+      cells.forEach((cell, mid) => { cell.textContent = shares.has(mid) ? rupees(shares.get(mid)) : ''; });
+      status.textContent = included.size ? '' : 'Choose at least one person.';
+    } else {
+      const left = total - exactShares().reduce((n, s) => n + (s.amount || 0), 0);
+      status.textContent = left === 0 ? 'Adds up to the total.' : left > 0 ? `${rupees(left)} left to assign.` : `${rupees(left)} over the total.`;
+    }
+  }
+
+  const s = openSheet(existing ? 'Edit expense' : 'New expense',
+    heard && h('p', { class: 'heard' }, h('span', { class: 'muted' }, 'Heard: '), `“${heard}”`),
+    draft?.warnings.length ? h('ul', { class: 'warn', role: 'alert' }, draft.warnings.map((w) => h('li', {}, w))) : null,
+    form({
+      fields: [
+        h('div', { class: 'amount' }, h('span', { 'aria-hidden': 'true' }, '₹'), amountInput),
+        field('What was it for?', { name: 'description', maxlength: 100, autocomplete: 'off', value: existing?.description || draft?.description || '' }),
+        h('div', { class: 'two' },
+          h('label', {}, 'Paid by', h('select', { name: 'paidBy' }, people.map((m) => h('option', { value: m.id, selected: m.id === (existing?.paidBy || draft?.paidBy || g.me) }, nameOf(m.id))))),
+          field('Date', { name: 'date', type: 'date', value: existing?.date || today(draft?.daysAgo) })),
+        h('div', { class: 'field' }, 'Split', modes), list, status,
+      ],
+      label: existing ? 'Save changes' : 'Add expense',
+      submit: async (v) => {
+        const amount = toPaise(v.amount);
+        if (!amount) throw new Error('Enter an amount');
+        if (!v.description.trim()) throw new Error('Say what it was for');
+        const shares = mode === 'equal' ? equalShares() : exactShares();
+        if (shares.some((x) => x.amount === null)) throw new Error('Check the amounts for each person');
+        if (!shares.length) throw new Error('Choose at least one person');
+        await api('PUT', `/groups/${g.id}/expenses/${id}`, { isNew: !existing, kind: 'expense', amount, description: v.description, paidBy: v.paidBy, date: v.date, shares });
+        s.dismiss();
+        state.tab = 'expenses';
+        await refresh();
+        toast(existing ? 'Changes saved' : `Added ${rupees(amount)} for ${v.description.trim()}`);
+      },
+    }));
+  draw();
+  if (!existing && !draft) amountInput.focus();
+}
+
+// ---------- loading ----------
+let shown = '';
+async function refresh({ quiet = false } = {}) {
+  const id = location.hash.match(/^#g=([0-9a-f-]{36})$/)?.[1];
+  const data = id ? await api('GET', `/groups/${id}`) : await api('GET', '/home');
+  if (location.hash.match(/^#g=([0-9a-f-]{36})$/)?.[1] !== id) return; // moved on while loading
+  const now = JSON.stringify(data);
+  if (quiet && (now === shown || document.querySelector('dialog[open]'))) return;
+  shown = now;
+  if (id) { state.group = data; renderGroup(); } else { state.group = null; state.home = data; renderHome(); }
+}
+async function start() {
+  shown = '';
+  try {
+    state.home = await api('GET', '/home');
+    await refresh();
+  } catch (e) {
+    if (e.status === 401) return state.invite || state.setup ? registerPage() : loginPage();
+    if (e.status === 404 && location.hash) { history.replaceState(null, '', '/'); return start(); }
+    return authPage('Cannot connect', e.message, h('div', { class: 'row-btns' }, button('Try again', start, 'btn main')));
+  }
+  if (state.invite) {
+    const token = state.invite;
+    state.invite = null;
+    await acceptInvite(token).catch((e) => toast(e.message));
+  }
+}
+function readLink() {
+  const setup = location.hash.match(/^#setup=([\w-]+)$/)?.[1], invite = inviteToken(location.hash);
+  if (!setup && !invite) return false;
+  Object.assign(state, { setup: setup || null, invite });
+  history.replaceState(null, '', '/'); // keep one-time links out of the history
+  return true;
+}
+window.addEventListener('hashchange', async () => {
+  if (readLink()) return start();
+  if (!state.home) return;
+  if (!location.hash) state.tab = 'expenses';
+  window.scrollTo(0, 0);
+  try { await refresh(); } catch (e) {
+    if (e.status === 404) history.replaceState(null, '', '/'), await refresh().catch(() => {});
+    toast(e.message);
+  }
+});
+const poll = () => { if (state.home && !document.hidden) refresh({ quiet: true }).catch(() => {}); };
+document.addEventListener('visibilitychange', poll);
+setInterval(poll, 20_000);
+
+readLink();
+start();

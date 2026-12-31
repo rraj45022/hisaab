@@ -1,0 +1,16 @@
+{
+  "name": "hisaab",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler d1 migrations apply hisaab-db --local && wrangler dev",
+    "test": "node --test test/logic.test.js",
+    "test:api": "node test/api.test.js",
+    "setup": "node scripts/setup.mjs",
+    "deploy": "wrangler d1 migrations apply hisaab-db --remote && wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}

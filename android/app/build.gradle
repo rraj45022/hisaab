@@ -1,0 +1,40 @@
+plugins { id 'com.android.application' }
+
+def signingFile = rootProject.file('keystore/signing.properties')
+def signing = new Properties()
+if (signingFile.exists()) signingFile.withInputStream { signing.load(it) }
+
+android {
+    namespace 'app.hisaab'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'app.hisaab'
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName '1.0'
+        buildConfigField 'String', 'SERVER', "\"${findProperty('hisaabServer') ?: ''}\""
+    }
+    buildFeatures { buildConfig true }
+    signingConfigs {
+        if (signingFile.exists()) release {
+            storeFile rootProject.file('keystore/hisaab.jks')
+            storePassword signing.password
+            keyAlias 'hisaab'
+            keyPassword signing.password
+        }
+    }
+    buildTypes {
+        release { if (signingFile.exists()) signingConfig signingConfigs.release }
+    }
+    testOptions { unitTests { includeAndroidResources = true } }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.robolectric:robolectric:4.14.1'
+}

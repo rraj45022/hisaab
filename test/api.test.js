@@ -1,0 +1,133 @@
+// Starts a throwaway copy of the server with an empty database and checks the
+// rules that keep people's data apart. Run with: npm run test:api
+import assert from 'node:assert/strict';
+import { spawn, execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { randomUUID, createHash } from 'node:crypto';
+
+const PORT = 8799, ORIGIN = `http://localhost:${PORT}`;
+const dir = mkdtempSync(join(tmpdir(), 'hisaab-'));
+const wrangler = join('node_modules', 'wrangler', 'bin', 'wrangler.js');
+const vars = ['--var', 'PEPPER:test-pepper', '--var', 'SETUP_CODE:first-user'];
+execFileSync('node', [wrangler, 'd1', 'migrations', 'apply', 'hisaab-db', '--local', '--persist-to', dir], { stdio: 'ignore' });
+const server = spawn('node', [wrangler, 'dev', '--port', PORT, '--persist-to', dir, '--show-interactive-dev-session=false', ...vars], { stdio: 'ignore' });
+
+const key = (s) => createHash('sha256').update(s).digest('hex');
+let checks = 0;
+class Person {
+  async call(method, path, body, headers = {}) {
+    const r = await fetch(`${ORIGIN}/api${path}`, {
+      method,
+      headers: { ...(method !== 'GET' && { 'Content-Type': 'application/json', Origin: ORIGIN }), Cookie: this.cookie || '', ...headers },
+      body: method === 'GET' ? undefined : JSON.stringify(body || {}),
+    });
+    const set = r.headers.get('set-cookie');
+    if (set) { this.setCookie = set; this.cookie = set.split(';')[0]; }
+    return { status: r.status, ...(await r.json()) };
+  }
+  async ok(...a) { const r = await this.call(...a); assert.equal(r.status, 200, `${a[0]} ${a[1]}: ${r.error}`); checks++; return r; }
+  async no(status, ...a) { const r = await this.call(...a); assert.equal(r.status, status, `${a[0]} ${a[1]}: ${r.status} ${r.error}`); checks++; return r; }
+}
+const expense = (paidBy, shares, extra = {}) => ({
+  isNew: true, kind: 'expense', description: 'Zomato', date: '2026-01-02', paidBy,
+  amount: shares.reduce((n, s) => n + s[1], 0), shares: shares.map(([memberId, amount]) => ({ memberId, amount })), ...extra,
+});
+
+try {
+  for (let i = 0; ; i++) {
+    try { await fetch(`${ORIGIN}/api/home`); break; } catch (e) { if (i > 100) throw e; await new Promise((r) => setTimeout(r, 200)); }
+  }
+  const [a, b, c, anon] = [new Person(), new Person(), new Person(), new Person()];
+  const account = (name, identifier, extra) => ({ name, identifier, key: key(name), ...extra });
+
+  // Accounts
+  await anon.no(401, 'GET', '/home');
+  await anon.no(403, 'POST', '/register', account('Eve', 'eve@x.com'));
+  await anon.no(403, 'POST', '/register', account('Eve', 'eve@x.com', { setupCode: 'wrong' }));
+  const first = await a.ok('POST', '/register', account('Asha', '98765 43210', { setupCode: 'first-user' }));
+  assert.match(a.setCookie, /HttpOnly; Secure; SameSite=Strict/);
+  await anon.no(403, 'POST', '/register', account('Eve', 'eve@x.com', { setupCode: 'first-user' }));
+  await anon.no(401, 'POST', '/login', { identifier: '9876543210', key: key('wrong') });
+  await anon.no(403, 'POST', '/login', { identifier: '9876543210', key: key('Asha') }, { Origin: 'https://evil.example' });
+
+  // Invites
+  const g = (await a.ok('POST', '/groups', { name: 'Flat' })).id;
+  const bm = await a.ok('POST', `/groups/${g}/members`, { name: 'Bala' });
+  await a.no(409, 'POST', `/groups/${g}/members`, { name: 'bala' });
+  const reissued = (await a.ok('POST', `/groups/${g}/members/${bm.id}/invite`)).token;
+  await anon.no(404, 'POST', '/invite', { token: bm.token });
+  await b.ok('POST', '/register', account('Bala', 'Bala@X.com', { invite: reissued }));
+  await anon.no(404, 'POST', '/register', account('Eve', 'eve@x.com', { invite: reissued }));
+  const g2 = (await b.ok('POST', '/groups', { name: 'Other' })).id;
+  const cm = await b.ok('POST', `/groups/${g2}/members`, { name: 'Chitra' });
+  await b.no(409, 'POST', '/join', { token: cm.token });
+  await anon.no(409, 'POST', '/register', account('Dup', 'bala@x.com', { invite: cm.token }));
+  await c.ok('POST', '/register', account('Chitra', 'c@x.com', { invite: cm.token }));
+
+  // Expenses and balances
+  const am = (await a.ok('GET', `/groups/${g}`)).me;
+  const id = randomUUID(), path = `/groups/${g}/expenses/${id}`;
+  const e = expense(am, [[am, 17900], [bm.id, 17900]]);
+  await a.ok('PUT', path, e);
+  await a.ok('PUT', path, e); // a retry must not add it twice
+  let view = await b.ok('GET', `/groups/${g}`);
+  assert.equal(view.expenses.length, 1);
+  assert.deepEqual(Object.fromEntries(view.members.map((m) => [m.name, m.net])), { Asha: 17900, Bala: -17900 });
+  await a.no(400, 'PUT', `/groups/${g}/expenses/${randomUUID()}`, { ...e, amount: 1 });
+  await a.no(400, 'PUT', `/groups/${g}/expenses/${randomUUID()}`, expense(am, [[cm.id, 100]]));
+  await a.no(400, 'PUT', `/groups/${g}/expenses/${randomUUID()}`, expense(am, [[am, 200], [bm.id, -100]]));
+  await a.no(400, 'PUT', `/groups/${g}/expenses/${randomUUID()}`, expense(am, [[am, 0.5], [bm.id, 0.5]]));
+
+  // Someone outside the group sees and changes nothing
+  await c.no(404, 'GET', `/groups/${g}`);
+  await c.no(404, 'PUT', path, { ...e, isNew: false });
+  await c.no(404, 'DELETE', path);
+  await c.no(404, 'POST', `/groups/${g}/members`, { name: 'Me' });
+  await c.no(404, 'DELETE', `/groups/${g2}/expenses/${id}`);
+  await c.no(404, 'PUT', `/groups/${g2}/expenses/${id}`, expense(cm.id, [[cm.id, 100]], { isNew: false }));
+  assert.deepEqual((await c.ok('GET', '/home')).groups.map((x) => x.name), ['Other']);
+
+  // Members cannot change what is not theirs, or act as admin
+  await b.no(403, 'DELETE', path);
+  await b.no(403, 'POST', `/groups/${g}/members/${bm.id}/admin`);
+  await b.no(403, 'POST', `/groups/${g}/members/${am}/active`, { active: false });
+  await b.no(409, 'POST', `/groups/${g}/members/${bm.id}/active`, { active: false }); // still owes money
+  await b.ok('PUT', `/groups/${g}/expenses/${randomUUID()}`, expense(bm.id, [[am, 17900]], { kind: 'settlement' }));
+  view = await a.ok('GET', `/groups/${g}`);
+  assert.ok(view.members.every((m) => m.net === 0));
+  await a.no(409, 'POST', `/groups/${g}/members/${am}/active`, { active: false }); // last admin
+  await a.ok('POST', `/groups/${g}/members/${bm.id}/active`, { active: false });
+  await b.no(404, 'GET', `/groups/${g}`);
+  await a.no(400, 'PUT', `/groups/${g}/expenses/${randomUUID()}`, expense(am, [[bm.id, 100]]));
+  await a.ok('DELETE', path);
+  assert.equal((await a.ok('GET', `/groups/${g}`)).expenses.length, 1);
+
+  // Passwords and sessions
+  const oldCookie = a.cookie;
+  await anon.no(401, 'POST', '/recover', { identifier: '9876543210', recovery: 'nope', key: key('new') });
+  await anon.ok('POST', '/recover', { identifier: '9876543210', recovery: first.recovery.toUpperCase().replace(/.{4}/g, '$&-'), key: key('new') });
+  await a.no(401, 'GET', '/home'); // reset signs out other devices
+  await new Person().no(401, 'POST', '/recover', { identifier: '9876543210', recovery: first.recovery, key: key('x') });
+  a.cookie = undefined;
+  await a.ok('POST', '/login', { identifier: '+919876543210', key: key('new') });
+  await a.no(403, 'POST', '/password', { oldKey: key('bad'), key: key('n2') });
+  await a.ok('POST', '/password', { oldKey: key('new'), key: key('n2') });
+  const live = a.cookie;
+  await a.ok('POST', '/logout');
+  a.cookie = live;
+  await a.no(401, 'GET', '/home');
+  assert.notEqual(oldCookie, live);
+  for (let i = 0; i < 10; i++) await anon.no(401, 'POST', '/login', { identifier: 'c@x.com', key: key(`g${i}`) });
+  await anon.no(429, 'POST', '/login', { identifier: 'c@x.com', key: key('Chitra') });
+
+  // Security headers on the pages
+  const page = await fetch(ORIGIN);
+  assert.match(page.headers.get('content-security-policy') || '', /default-src 'none'/);
+  console.log(`All ${checks} API checks passed`);
+} finally {
+  server.kill();
+  await new Promise((r) => server.on('exit', r));
+  rmSync(dir, { recursive: true, force: true });
+}

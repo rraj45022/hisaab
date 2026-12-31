@@ -1,0 +1,64 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { parseExpense } from '../public/parse.js';
+import { toPaise, splitEqually, suggestPayments } from '../public/money.js';
+import { normalizeIdentifier } from '../public/identity.js';
+
+const members = ['Rahul', 'Amit Kumar', 'Priya', 'Pooja'].map((name) => ({ id: name[0] + name[1], name }));
+const all = ['Ra', 'Am', 'Pr', 'Po'];
+const cases = [
+  ['358 split for zomato order', 35800, 'Zomato order', 'Ra', all],
+  ['358 split for Zomato order', 35800, 'Zomato order', 'Ra', all],
+  ['split 358 for zomato order', 35800, 'Zomato order', 'Ra', all],
+  ['add ₹1,250.50 for groceries', 125050, 'Groceries', 'Ra', all],
+  ['Rs.99 chai', 9900, 'Chai', 'Ra', all],
+  ['Amit paid 1200 for dinner with Priya', 120000, 'Dinner', 'Am', ['Ra', 'Am', 'Pr']],
+  ['dinner 1200 paid by Amit Kumar', 120000, 'Dinner', 'Am', all],
+  ['split 900 for cab between everyone except puja', 90000, 'Cab', 'Ra', ['Ra', 'Am', 'Pr']],
+  ['split 600 between Amit and Priya for petrol', 60000, 'Petrol', 'Ra', ['Am', 'Pr']],
+  ['600 rupees movie tickets with amit and priya', 60000, 'Movie tickets', 'Ra', ['Ra', 'Am', 'Pr']],
+  ['200 each for lunch', 80000, 'Lunch', 'Ra', all],
+  ['three hundred fifty eight for zomato order', 35800, 'Zomato order', 'Ra', all],
+  ['three fifty for pizza', 35000, 'Pizza', 'Ra', all],
+  ['two thousand five hundred for hotel', 250000, 'Hotel', 'Ra', all],
+  ['one thousand two hundred and fifty rent', 125000, 'Rent', 'Ra', all],
+  ['1.5k for party', 150000, 'Party', 'Ra', all],
+  ['split for 2 pizzas 640', 64000, '2 pizzas', 'Ra', all],
+  ['358 zomato ka split karo', 35800, 'Zomato', 'Ra', all],
+  ['Amit ne 500 diye petrol ke liye', 50000, 'Petrol', 'Am', all],
+  ['300 for chicken with rice', 30000, 'Chicken with rice', 'Ra', all],
+  ['I paid 450 for auto', 45000, 'Auto', 'Ra', all],
+  ['500 rupees and 50 paise for milk', 50050, 'Milk', 'Ra', all],
+  ['birthday gift for mom 500', 50000, 'Birthday gift for mom', 'Ra', all],
+];
+for (const [text, amount, description, paidBy, ids] of cases) {
+  test(`understands: ${text}`, () => {
+    const r = parseExpense(text, members, 'Ra');
+    assert.deepEqual([r.amount, r.description, r.paidBy, r.memberIds], [amount, description, paidBy, ids]);
+    assert.deepEqual(r.warnings, []);
+  });
+}
+test('warns instead of guessing', () => {
+  assert.match(parseExpense('zomato order', members, 'Ra').warnings[0], /No amount/);
+  assert.match(parseExpense('500 for cab with Rohan', members, 'Ra').warnings[0], /Rohan/);
+  assert.match(parseExpense('Rohan paid 500 for cab', members, 'Ra').warnings[0], /Rohan/);
+  const twins = [...members, { id: 'A2', name: 'Amit Shah' }];
+  assert.match(parseExpense('500 for cab with Amit', twins, 'Ra').warnings[0], /More than one/);
+  assert.equal(parseExpense('Amit Shah paid 500', twins, 'Ra').paidBy, 'A2');
+  assert.equal(parseExpense('kal ki party 900 yesterday', members, 'Ra').daysAgo, 1);
+  parseExpense('', members, 'Ra'); parseExpense('with', members, 'Ra'); parseExpense('paid by', members, 'Ra');
+});
+test('money', () => {
+  assert.equal(toPaise('1,250.5'), 125050);
+  assert.equal(toPaise('0.07'), 7);
+  for (const bad of ['', 'abc', '1.234', '-5', '.']) assert.equal(toPaise(bad), null);
+  const s = splitEqually(10000, ['a', 'b', 'c']);
+  assert.deepEqual(s.map((x) => x.amount), [3334, 3333, 3333]);
+  const pays = suggestPayments([{ id: 'a', net: 500 }, { id: 'b', net: -200 }, { id: 'c', net: -300 }]);
+  assert.deepEqual(pays, [{ from: 'c', to: 'a', amount: 300 }, { from: 'b', to: 'a', amount: 200 }]);
+});
+test('identifiers', () => {
+  for (const p of ['9876543210', '+91 98765 43210', '09876543210', '91-9876543210']) assert.equal(normalizeIdentifier(p), '+919876543210');
+  assert.equal(normalizeIdentifier(' A@B.com '), 'a@b.com');
+  for (const bad of ['12345', 'a@b', '', null, '1234567890']) assert.equal(normalizeIdentifier(bad), null);
+});

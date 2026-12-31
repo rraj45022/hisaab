@@ -1,1 +1,75 @@
-# hisaab
+# Hisaab
+
+Split expenses with a small group, by voice or by typing. It works in any browser and as an Android app.
+Say “358 split for Zomato order” and it fills in the expense for you to confirm.
+
+## Put it online (free)
+
+You need a free [Cloudflare account](https://dash.cloudflare.com/sign-up) (no card) and [Node.js](https://nodejs.org) 22 or newer.
+In this folder, run:
+
+```bash
+npm install
+```
+
+```bash
+npm run setup
+```
+
+A browser opens so you can log in to Cloudflare. The script then creates the database, uploads the app and
+prints your address and a private link for creating the first account. If Cloudflare asks you to pick a
+`workers.dev` name, choose any; it becomes part of your address.
+
+Keep this folder: `wrangler.jsonc` now holds your database id. After changing code, run `npm run deploy`.
+
+## Invite people
+
+1. Create a group, open **Members** and add each person by the name you say aloud.
+2. Send each person their own invite link. It works once and expires in 7 days.
+3. They open it in a browser, or install the Android app and paste the link on its first screen.
+
+## Things you can say
+
+- “358 split for Zomato order”
+- “Amit paid 1200 for dinner with Priya”
+- “Split 900 for cab between everyone except Rohan”
+- “200 each for lunch”, “1.5k for groceries yesterday”
+
+You can type the same sentences. Nothing is saved until you press **Add expense**.
+
+## Who can see and change what
+
+- Everyone in a group sees all of that group's expenses. People outside it see nothing.
+- An expense can be changed or deleted by whoever added it, whoever paid, or a group admin. Every change is listed in **Activity**.
+- Nobody can sign up without an invite link.
+
+## Security
+
+- Passwords are stretched on the device (PBKDF2, 600,000 rounds) and never sent. The server stores only a salted hash
+  keyed with a secret kept outside the database.
+- Login uses an HttpOnly, Secure, SameSite=Strict cookie. Sessions, invites and recovery codes are stored only as hashes.
+- Login attempts are limited. Requests from other sites are refused, and a strict content policy blocks injected scripts.
+- Mobile numbers and emails are used as login names. They are **not** verified by SMS or email, because SMS costs money.
+- Voice is turned into text by the phone's or browser's speech service, usually Google's. Hisaab never stores audio.
+- Never change the `PEPPER` secret in Cloudflare: every password would stop working.
+
+## Android app
+
+Building needs the Android SDK (Android Studio includes it):
+
+```bash
+cd android && ./gradlew assembleRelease
+```
+
+The APK appears in `android/app/build/outputs/apk/release/`. To skip the address screen, add
+`-PhisaabServer=https://your-address.workers.dev`.
+
+`android/keystore/` holds the signing key (`hisaab.jks` and `signing.properties`). It is deliberately not in this
+repository; without it the build produces an unsigned APK. Back it up and keep it private: phones only accept updates signed with the same key.
+
+## Develop
+
+Copy `.dev.vars.example` to `.dev.vars`, run `npm run dev`, then open `http://localhost:8787/#setup=local-setup`.
+Run `npm test` and `npm run test:api` for the web app, and `./gradlew test` in `android/`.
+
+The font is Anek Latin (SIL Open Font License, see `public/fonts/LICENSE.txt`).
