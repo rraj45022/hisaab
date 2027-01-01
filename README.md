@@ -37,7 +37,7 @@ After setup, connect the repository in Cloudflare (**Workers & Pages → hisaab 
 - “358 split for Zomato order”
 - “Amit paid 1200 for dinner with Priya”
 - “Split 900 for cab between everyone except Rohan”
-- “200 each for lunch”, “1.5k for groceries yesterday”
+- “200 each for lunch”, “1.5k for groceries yesterday”, “200 plus 150 for snacks”
 
 You can type the same sentences. Nothing is saved until you press **Add expense**.
 

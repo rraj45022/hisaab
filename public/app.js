@@ -1,5 +1,5 @@
 import { normalizeIdentifier, deriveKey } from './identity.js';
-import { toPaise, toInput, rupees, splitEqually, suggestPayments } from './money.js';
+import { toPaise, toInput, calculate, isSum, rupees, splitEqually, suggestPayments } from './money.js';
 import { parseExpense } from './parse.js';
 import { listen, voiceSupported } from './voice.js';
 
@@ -538,6 +538,19 @@ function expenseSheet(existing, draft, heard) {
   const exact = new Map(existing?.shares.map((s) => [s.memberId, toInput(s.amount)]) || []);
 
   const amountInput = h('input', { type: 'text', name: 'amount', inputmode: 'decimal', autocomplete: 'off', placeholder: '0', 'aria-label': 'Amount in rupees', value: total0 ? toInput(total0) : '', oninput: () => update() });
+  // Phone number pads have no + or −, so offer them here. They go in where the cursor is.
+  const insert = (sign) => {
+    const [from, to] = [amountInput.selectionStart, amountInput.selectionEnd];
+    const before = amountInput.value.slice(0, from).replace(/[-+×÷\s]+$/, '');
+    if (!before) return;
+    amountInput.value = before + sign + amountInput.value.slice(to).replace(/^[-+×÷\s]+/, '');
+    amountInput.focus();
+    amountInput.setSelectionRange(before.length + 1, before.length + 1);
+    update();
+  };
+  const signs = h('div', { class: 'signs', role: 'group', 'aria-label': 'Calculate the amount' }, [['+', 'Add'], ['−', 'Subtract'], ['×', 'Multiply'], ['÷', 'Divide']].map(([sign, label]) =>
+    h('button', { type: 'button', 'aria-label': label, onpointerdown: (e) => e.preventDefault(), onclick: () => insert(sign === '−' ? '-' : sign) }, sign)));
+  const result = h('p', { class: 'result num', 'aria-live': 'polite', hidden: true });
   const list = h('ul', { class: 'people' });
   const status = h('p', { class: 'hint', 'aria-live': 'polite' });
   const modes = h('div', { class: 'seg', role: 'group', 'aria-label': 'How to split' }, [['equal', 'Equally'], ['exact', 'Exact amounts']].map(([value, label]) =>
@@ -548,8 +561,8 @@ function expenseSheet(existing, draft, heard) {
       draw();
     } }, label)));
   const ids = () => people.filter((m) => included.has(m.id)).map((m) => m.id);
-  const equalShares = () => (ids().length ? splitEqually(toPaise(amountInput.value) || 0, ids()) : []);
-  const exactShares = () => people.map((m) => ({ memberId: m.id, amount: toPaise(exact.get(m.id) || '0') })).filter((s) => s.amount !== 0);
+  const equalShares = () => (ids().length ? splitEqually(calculate(amountInput.value) || 0, ids()) : []);
+  const exactShares = () => people.map((m) => ({ memberId: m.id, amount: calculate(exact.get(m.id) || '0') })).filter((s) => s.amount !== 0);
   const cells = new Map();
 
   function draw() {
@@ -569,7 +582,11 @@ function expenseSheet(existing, draft, heard) {
     update();
   }
   function update() {
-    const total = toPaise(amountInput.value) || 0;
+    const typed = amountInput.value, sum = isSum(typed), answer = calculate(typed.replace(/[-+*/×÷−\s]+$/, ''));
+    amountInput.classList.toggle('long', typed.length > 10);
+    result.hidden = !sum;
+    result.textContent = answer ? `= ${rupees(answer)}` : 'Check this sum';
+    const total = calculate(amountInput.value) || 0;
     if (mode === 'equal') {
       const shares = new Map(equalShares().map((s) => [s.memberId, s.amount]));
       cells.forEach((cell, mid) => { cell.textContent = shares.has(mid) ? rupees(shares.get(mid)) : ''; });
@@ -586,7 +603,7 @@ function expenseSheet(existing, draft, heard) {
     draft?.warnings.length ? h('ul', { class: 'warn', role: 'alert' }, draft.warnings.map((w) => h('li', {}, w))) : null,
     form({
       fields: [
-        h('div', { class: 'amount' }, h('span', { 'aria-hidden': 'true' }, '₹'), amountInput),
+        h('div', { class: 'amount' }, h('span', { 'aria-hidden': 'true' }, '₹'), amountInput), signs, result,
         field('What was it for?', { name: 'description', maxlength: 100, autocomplete: 'off', value: existing?.description || draft?.description || '' }),
         h('div', { class: 'two' },
           h('label', {}, 'Paid by', h('select', { name: 'paidBy' }, people.map((m) => h('option', { value: m.id, selected: m.id === (existing?.paidBy || draft?.paidBy || g.me) }, nameOf(m.id))))),
@@ -595,8 +612,8 @@ function expenseSheet(existing, draft, heard) {
       ],
       label: existing ? 'Save changes' : 'Add expense',
       submit: async (v) => {
-        const amount = toPaise(v.amount);
-        if (!amount) throw new Error('Enter an amount');
+        const amount = calculate(v.amount);
+        if (!amount) throw new Error(isSum(v.amount) ? 'Finish or correct the sum in the amount' : 'Enter an amount');
         if (!v.description.trim()) throw new Error('Say what it was for');
         const shares = mode === 'equal' ? equalShares() : exactShares();
         if (shares.some((x) => x.amount === null)) throw new Error('Check the amounts for each person');

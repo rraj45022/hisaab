@@ -105,6 +105,11 @@ dialog::backdrop { background: rgb(20 8 13 / .55); }
 .amount { position: relative; margin-top: 14px; }
 .amount span { position: absolute; left: 16px; top: 50%; translate: 0 -46%; font-size: 34px; color: var(--muted); }
 .amount input { margin: 0; font-size: 38px; font-weight: 650; padding: 10px 14px 6px 46px; min-height: 72px; font-variant-numeric: tabular-nums; }
+.amount input.long { font-size: 25px; }
+.signs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 8px; }
+.signs button { min-height: 44px; border-radius: 10px; background: var(--accent-soft); color: var(--accent); font-size: 23px; font-weight: 600; }
+.signs button:active { background: var(--line); }
+.result { margin-top: 8px; font-size: 22px; white-space: normal; }
 .seg { display: flex; margin-top: 6px; background: var(--accent-soft); border-radius: 12px; padding: 4px; }
 .seg button { flex: 1; min-height: 44px; border-radius: 9px; font-weight: 550; color: var(--accent); }
 .seg button[aria-pressed=true] { background: var(--sheet); font-weight: 650; }

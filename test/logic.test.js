@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { parseExpense } from '../public/parse.js';
-import { toPaise, splitEqually, suggestPayments } from '../public/money.js';
+import { calculate, toPaise, splitEqually, suggestPayments } from '../public/money.js';
 import { normalizeIdentifier } from '../public/identity.js';
 
 const members = ['Rahul', 'Amit Kumar', 'Priya', 'Pooja'].map((name) => ({ id: name[0] + name[1], name }));
@@ -30,6 +30,10 @@ const cases = [
   ['300 for chicken with rice', 30000, 'Chicken with rice', 'Ra', all],
   ['I paid 450 for auto', 45000, 'Auto', 'Ra', all],
   ['500 rupees and 50 paise for milk', 50050, 'Milk', 'Ra', all],
+  ['200 plus 150 for groceries', 35000, 'Groceries', 'Ra', all],
+  ['200 + 150 + 50.50 for groceries', 40050, 'Groceries', 'Ra', all],
+  ['500 rupees minus 120 rupees for dinner', 38000, 'Dinner', 'Ra', all],
+  ['two hundred plus fifty for tea with Amit and Priya', 25000, 'Tea', 'Ra', ['Ra', 'Am', 'Pr']],
   ['birthday gift for mom 500', 50000, 'Birthday gift for mom', 'Ra', all],
 ];
 for (const [text, amount, description, paidBy, ids] of cases) {
@@ -67,4 +71,9 @@ test('the update check knows about the current Android version', () => {
   const gradle = readFileSync('android/app/build.gradle', 'utf8'), latest = JSON.parse(readFileSync('public/version.json', 'utf8'));
   assert.equal(latest.code, Number(gradle.match(/versionCode (\d+)/)[1]));
   assert.equal(latest.name, gradle.match(/versionName '([^']+)'/)[1]);
+});
+test('sums in the amount', () => {
+  const right = { 358: 35800, '120+80-20': 18000, '120 + 80.50': 20050, '0.1+0.2': 30, '3×45+10': 14500, '100-2*30': 4000, '1,000÷3': 33333, '10−4': 600, '100/4/5': 500, '5-5': 0 };
+  for (const [sum, paise] of Object.entries(right)) assert.equal(calculate(sum), paise, sum);
+  for (const bad of ['', '120+', '+5', '5++5', '5/0', '5-10', 'abc', '1+a', '1.234+1', '2(3)']) assert.equal(calculate(bad), null, bad);
 });

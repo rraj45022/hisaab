@@ -25,6 +25,8 @@ function tokenize(input) {
   return input
     .replace(/(\d),(?=\d)/g, '$1')
     .replace(/₹/g, ' ₹ ')
+    .replace(/(\d)\s*\+\s*(?=(₹|rs\.?)?\s*\d)/gi, '$1 plus ')
+    .replace(/(\d)\s+[-−]\s+(?=\d)/g, '$1 minus ')
     .replace(/\b(rs|inr)\.?\s*(?=\d)/gi, ' rs ')
     .replace(/(\d)(k|rs|rupees?)\b/gi, '$1 $2')
     .replace(/['’]s\b/g, '')
@@ -73,11 +75,21 @@ function findNumbers(t) {
 function findAmount(t) {
   let best = null;
   const numbers = findNumbers(t);
+  let last = null;
   for (const n of numbers) {
     const before = isRupee(t[n.start - 1]?.w), after = isRupee(t[n.end]?.w);
     const c = { ...n, money: before || after };
     if (before) c.start--;
     if (after) c.end++;
+    // "200 plus 150" is one amount.
+    const sign = last && last.end === c.start - 1 && { plus: 1, minus: -1 }[t[last.end].w];
+    if (sign && last.value + sign * c.value > 0) {
+      c.value = last.value + sign * c.value;
+      c.start = last.start;
+      c.money ||= last.money;
+      if (best === last) best = null;
+    }
+    last = c;
     if (!best || (c.money && !best.money) || (c.money === best.money && c.value > best.value)) best = c;
   }
   if (!best) return null;
