@@ -96,6 +96,28 @@ public class MainActivityTest {
         assertNull(shadowOf(app).getNextStartedActivity());
     }
 
+    @Test public void readsOnlyThePickedContact() throws Exception {
+        connect("hisaab.me.workers.dev");
+        Object bridge = shadowOf(web()).getJavascriptInterface("HisaabAndroid");
+        var pick = bridge.getClass().getDeclaredMethod("pickContact");
+        pick.setAccessible(true);
+        pick.invoke(bridge);
+        shadowOf(android.os.Looper.getMainLooper()).idle();
+        Intent asked = shadowOf(app).getNextStartedActivity();
+        assertEquals(Intent.ACTION_PICK, asked.getAction());
+        Uri chosen = Uri.parse("content://com.android.contacts/data/7");
+        var row = new org.robolectric.fakes.RoboCursor();
+        row.setColumnNames(java.util.List.of("display_name", "data1"));
+        row.setResults(new Object[][]{{"Ramesh \"Bhai\"", "098765 43210"}});
+        shadowOf(app.getContentResolver()).setCursor(chosen, row);
+        shadowOf(app).receiveResult(asked, android.app.Activity.RESULT_OK, new Intent().setData(chosen));
+        assertTrue(shadowOf(web()).getLastEvaluatedJavascript().endsWith("(\"Ramesh \\\"Bhai\\\"\",\"098765 43210\")"));
+        pick.invoke(bridge);
+        shadowOf(android.os.Looper.getMainLooper()).idle();
+        shadowOf(app).receiveResult(shadowOf(app).getNextStartedActivity(), android.app.Activity.RESULT_CANCELED, null);
+        assertTrue(shadowOf(web()).getLastEvaluatedJavascript().endsWith("(\"\",\"\")"));
+    }
+
     @Test public void offersToRetryWhenOffline() {
         connect("hisaab.me.workers.dev");
         shadowOf(web()).getWebViewClient().onReceivedError(web(), to("https://hisaab.me.workers.dev/"), null);

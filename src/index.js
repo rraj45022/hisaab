@@ -1,5 +1,6 @@
 // Hisaab API. Runs on Cloudflare Workers with a D1 (SQLite) database.
 import { normalizeIdentifier, normalizeUpi } from '../public/identity.js';
+import { UPGRADES } from './schema.js';
 
 const MINUTE = 60_000, DAY = 86_400_000;
 const SESSION_DAYS = 60, INVITE_DAYS = 7;
@@ -40,6 +41,7 @@ function text(v, label, max) {
   if (s.length > max) fail(400, `${label} is too long`);
   return s;
 }
+const validDate = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v));
 const derivedKey = (v) => (typeof v === 'string' && /^[0-9a-f]{64}$/.test(v) ? v : fail(400, 'Invalid password data'));
 const secretToken = (v) => (typeof v === 'string' && /^[0-9a-f]{64}$/.test(v) ? v : fail(400, 'This invite link is not valid'));
 const identifier = (v) => normalizeIdentifier(v) || fail(400, 'Enter a valid mobile number or email');
@@ -187,7 +189,7 @@ function readExpense(members, body) {
   const { amount, paidBy, shares, date } = body;
   if (!Number.isSafeInteger(amount) || amount <= 0) fail(400, 'Enter an amount');
   if (amount > MAX_AMOUNT) fail(400, 'That amount is too large');
-  if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(date))) fail(400, 'Enter a valid date');
+  if (!validDate(date)) fail(400, 'Enter a valid date');
   if (!Array.isArray(shares) || !shares.length || shares.length > 100) fail(400, 'Choose who is sharing this');
 
   // People who left can stay in old entries but cannot be added to new ones.
@@ -303,17 +305,42 @@ async function setPassword(env, userId, key) {
   return recovery;
 }
 
+// ---------- khata ----------
+async function readContact(env, user, body, id = '') {
+  const name = text(body.name, 'Name', 60);
+  const phone = body.phone ? normalizeIdentifier(body.phone) : null;
+  if (body.phone && phone?.[0] !== '+') fail(400, 'Enter a valid mobile number, or leave it empty');
+  const same = phone && await env.DB.prepare('SELECT name FROM contacts WHERE user_id = ? AND phone = ? AND id <> ?').bind(user.id, phone, id).first();
+  if (same) fail(409, `That number is already in your khata as ${same.name}`);
+  return { name, phone };
+}
+// Applies changes, then reads the person's page in the same trip.
+async function contactView(env, user, id, writes = []) {
+  const results = await env.DB.batch([...writes,
+    env.DB.prepare('SELECT id, name, phone FROM contacts WHERE id = ? AND user_id = ?').bind(id, user.id),
+    env.DB.prepare(
+      `SELECT k.id, k.amount, k.note, k.date FROM khata k JOIN contacts c ON c.id = k.contact_id
+       WHERE c.id = ? AND c.user_id = ? ORDER BY k.date DESC, k.created_at DESC`,
+    ).bind(id, user.id)]);
+  const contact = results.at(-2).results[0] || fail(404, 'This person is not in your khata');
+  const entries = results.at(-1).results;
+  return { ...contact, entries, net: entries.reduce((n, e) => n + e.amount, 0) };
+}
+
 // ---------- routes that need a signed-in user ----------
 const routes = {
   async 'GET /home'({ env, user }) {
-    const { results } = await env.DB.prepare(
+    const [groups, contacts] = await env.DB.batch([env.DB.prepare(
       `SELECT g.id, g.name, (${NET_SQL}) AS net,
          (SELECT COUNT(*) FROM members x WHERE x.group_id = g.id AND x.active = 1) AS members
        FROM members m JOIN groups g ON g.id = m.group_id
        WHERE m.user_id = ? AND m.active = 1
        ORDER BY COALESCE((SELECT MAX(created_at) FROM activity a WHERE a.group_id = g.id), g.created_at) DESC`,
-    ).bind(user.id).all();
-    return { user: { name: user.name, identifier: user.identifier, upi: user.upi }, groups: results };
+    ).bind(user.id), env.DB.prepare(
+      `SELECT c.id, c.name, COALESCE(SUM(k.amount), 0) AS net FROM contacts c LEFT JOIN khata k ON k.contact_id = c.id
+       WHERE c.user_id = ? GROUP BY c.id ORDER BY MAX(COALESCE(k.created_at, c.created_at)) DESC`,
+    ).bind(user.id)]);
+    return { user: { name: user.name, identifier: user.identifier, upi: user.upi }, groups: groups.results, contacts: contacts.results };
   },
 
   async 'POST /password'({ env, user, body }) {
@@ -452,6 +479,51 @@ const routes = {
     return { group: await writeAndView(env, p.g, me, writes) };
   },
 
+  // ----- khata: a private record. Every statement is tied to the owner's user id. -----
+  async 'POST /contacts'({ env, user, body }) {
+    const c = await readContact(env, user, body);
+    const count = await env.DB.prepare('SELECT COUNT(*) AS n FROM contacts WHERE user_id = ?').bind(user.id).first();
+    if (count.n >= 500) fail(400, 'Your khata can have up to 500 people');
+    const id = crypto.randomUUID();
+    await env.DB.prepare('INSERT INTO contacts (id, user_id, name, phone, created_at) VALUES (?, ?, ?, ?, ?)')
+      .bind(id, user.id, c.name, c.phone, Date.now()).run();
+    return { id };
+  },
+  async 'GET /contacts/:c'({ env, user, p }) { return contactView(env, user, p.c); },
+  async 'PUT /contacts/:c'({ env, user, p, body }) {
+    const c = await readContact(env, user, body, p.c);
+    return contactView(env, user, p.c, [
+      env.DB.prepare('UPDATE contacts SET name = ?, phone = ? WHERE id = ? AND user_id = ?').bind(c.name, c.phone, p.c, user.id)]);
+  },
+  async 'DELETE /contacts/:c'({ env, user, p }) {
+    const r = await env.DB.prepare('DELETE FROM contacts WHERE id = ? AND user_id = ?').bind(p.c, user.id).run();
+    return r.meta.changes ? {} : fail(404, 'This person is no longer in your khata');
+  },
+  async 'PUT /contacts/:c/entries/:e'({ env, user, p, body }) {
+    if (!UUID.test(p.e)) fail(400, 'Invalid entry');
+    const { amount, date } = body;
+    if (!Number.isSafeInteger(amount) || amount <= 0) fail(400, 'Enter an amount');
+    if (amount > MAX_AMOUNT) fail(400, 'That amount is too large');
+    if (!validDate(date)) fail(400, 'Enter a valid date');
+    const note = body.note ? text(body.note, 'Note', 100) : '';
+    const signed = body.gave ? amount : -amount; // positive: they owe me
+    return contactView(env, user, p.c, [body.isNew
+      ? env.DB.prepare(
+        `INSERT INTO khata (id, contact_id, amount, note, date, created_at)
+         SELECT ?, id, ?, ?, ?, ? FROM contacts WHERE id = ? AND user_id = ? ON CONFLICT(id) DO NOTHING`,
+      ).bind(p.e, signed, note, date, Date.now(), p.c, user.id)
+      : env.DB.prepare(
+        `UPDATE khata SET amount = ?, note = ?, date = ? WHERE id = ? AND contact_id = ?
+         AND EXISTS (SELECT 1 FROM contacts WHERE id = khata.contact_id AND user_id = ?)`,
+      ).bind(signed, note, date, p.e, p.c, user.id)]);
+  },
+  async 'DELETE /contacts/:c/entries/:e'({ env, user, p }) {
+    return contactView(env, user, p.c, [env.DB.prepare(
+      `DELETE FROM khata WHERE id = ? AND contact_id = ?
+       AND EXISTS (SELECT 1 FROM contacts WHERE id = khata.contact_id AND user_id = ?)`,
+    ).bind(p.e, p.c, user.id)]);
+  },
+
   async 'DELETE /groups/:g/expenses/:e'({ env, me, p, data: [[row]] }) {
     checkEditable(row, p.g, me);
     return { group: await writeAndView(env, p.g, me, [
@@ -516,18 +588,15 @@ async function handle(req, env) {
   return result.setCookie ? json(200, result.data, result.setCookie) : json(200, result);
 }
 
-const UPI_TABLE = `CREATE TABLE IF NOT EXISTS upi_ids (
-  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, upi TEXT NOT NULL)`;
-
-// The first request after upgrading an older database creates the new table and tries again.
+// The first request after upgrading an older database creates the new tables and tries again.
 // Nothing was saved by the failed attempt: every batch is all or nothing.
 async function handleAndUpgrade(req, env) {
   const again = req.clone();
   try {
     return await handle(req, env);
   } catch (e) {
-    if (!/no such table: upi_ids/.test(e.message)) throw e;
-    await env.DB.prepare(UPI_TABLE).run();
+    if (!/no such table: (upi_ids|contacts|khata)/.test(e.message)) throw e;
+    await env.DB.batch(UPGRADES.map((sql) => env.DB.prepare(sql)));
     return handle(again, env);
   }
 }

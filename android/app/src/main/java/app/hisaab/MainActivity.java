@@ -7,12 +7,14 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.net.Uri;
 import android.net.http.SslError;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.ContactsContract.CommonDataKinds.Phone;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
@@ -38,6 +40,7 @@ import java.util.Locale;
 /** Shows the Hisaab web app and gives it Android's speech recognition, sharing and clipboard. */
 public class MainActivity extends Activity {
     private static final int MIC_REQUEST = 1;
+    private static final int CONTACT_REQUEST = 2;
 
     private FrameLayout root;
     private WebView web;
@@ -254,10 +257,43 @@ public class MainActivity extends Activity {
         else tell("error", "denied");
     }
 
+    // ---------- contacts ----------
+
+    /** Android's picker lets us read the one contact chosen, so no contacts permission is needed. */
+    private void pickContact() {
+        try {
+            startActivityForResult(new Intent(Intent.ACTION_PICK, Phone.CONTENT_URI), CONTACT_REQUEST);
+        } catch (ActivityNotFoundException e) {
+            tellContact("", "");
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != CONTACT_REQUEST) return;
+        String name = "", phone = "";
+        if (result == RESULT_OK && data != null && data.getData() != null) {
+            try (Cursor c = getContentResolver().query(data.getData(), new String[]{Phone.DISPLAY_NAME, Phone.NUMBER}, null, null, null)) {
+                if (c != null && c.moveToFirst()) {
+                    name = c.getString(0) == null ? "" : c.getString(0);
+                    phone = c.getString(1) == null ? "" : c.getString(1);
+                }
+            } catch (SecurityException ignored) { }
+        }
+        tellContact(name, phone);
+    }
+
+    private void tellContact(String name, String phone) {
+        if (web != null) web.evaluateJavascript("window.hisaabContact && window.hisaabContact(" + JSONObject.quote(name) + "," + JSONObject.quote(phone) + ")", null);
+    }
+
     /** Everything the web page is allowed to ask of the phone. */
     private class Bridge {
         @JavascriptInterface public void startSpeech() { runOnUiThread(MainActivity.this::startListening); }
         @JavascriptInterface public void stopSpeech() { runOnUiThread(MainActivity.this::stopListening); }
+
+        @JavascriptInterface public void pickContact() { runOnUiThread(MainActivity.this::pickContact); }
 
         @JavascriptInterface public int version() { return BuildConfig.VERSION_CODE; }
 

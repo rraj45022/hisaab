@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { UPGRADES } from '../src/schema.js';
 import { upiLink } from '../public/upi.js';
 import { billMessage, emailLink, whatsappLink } from '../public/message.js';
 import { parseExpense } from '../public/parse.js';
@@ -98,4 +99,8 @@ test('bill messages', () => {
 test('UPI links', () => {
   const link = upiLink({ upi: 'amit.k@okaxis', name: 'Amit & Co', amount: 16133, note: 'Hisaab Flat #302&am=1' });
   assert.equal(link, 'upi://pay?pa=amit.k@okaxis&pn=Amit%20Co&am=161.33&cu=INR&tn=Hisaab%20Flat%20302%20am%201');
+});
+test('the server can create every table added after the first release', () => {
+  const sql = ['0002_upi', '0003_khata'].map((f) => readFileSync(`migrations/${f}.sql`, 'utf8')).join('\n').replace(/--.*$/gm, '');
+  assert.deepEqual(UPGRADES, sql.split(';').map((q) => q.replace(/\s+/g, ' ').trim()).filter(Boolean).map((q) => q.replace(/\b(contacts|khata|upi_ids) \(/, '$1 (')));
 });

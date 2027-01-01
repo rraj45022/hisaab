@@ -123,6 +123,30 @@ try {
   await a.no(404, 'DELETE', path);
   assert.equal((await a.ok('GET', `/groups/${g}`)).expenses.length, 1);
 
+  // Khata is private to its owner
+  const k = (await a.ok('POST', '/contacts', { name: 'Ramesh', phone: '98765 00000' })).id;
+  await a.no(409, 'POST', '/contacts', { name: 'Ramesh again', phone: '+919876500000' });
+  await a.no(400, 'POST', '/contacts', { name: 'X', phone: '123' });
+  const ke = randomUUID(), kp = `/contacts/${k}/entries/${ke}`, gave = { isNew: true, gave: true, amount: 50000, note: 'Loan', date: '2026-01-02' };
+  await a.ok('PUT', kp, gave);
+  assert.equal((await a.ok('PUT', kp, gave)).net, 50000); // a retry must not add it twice
+  assert.equal((await a.ok('PUT', `/contacts/${k}/entries/${randomUUID()}`, { ...gave, gave: false, amount: 20000, note: '' })).net, 30000);
+  await a.no(400, 'PUT', `/contacts/${k}/entries/${randomUUID()}`, { ...gave, amount: -5 });
+  await c.no(404, 'GET', `/contacts/${k}`);
+  await c.no(404, 'PUT', `/contacts/${k}`, { name: 'Hacked' });
+  await c.no(404, 'DELETE', `/contacts/${k}`);
+  await c.no(404, 'PUT', kp, { ...gave, isNew: false, amount: 1 });
+  await c.no(404, 'PUT', `/contacts/${k}/entries/${randomUUID()}`, gave);
+  await c.no(404, 'DELETE', kp);
+  const ck = (await c.ok('POST', '/contacts', { name: 'Ramesh' })).id;
+  assert.equal((await c.ok('PUT', `/contacts/${ck}/entries/${ke}`, { ...gave, isNew: false, amount: 1 })).entries.length, 0);
+  assert.equal((await c.ok('DELETE', `/contacts/${ck}/entries/${ke}`)).entries.length, 0);
+  assert.equal((await a.ok('GET', `/contacts/${k}`)).name, 'Ramesh');
+  assert.deepEqual((await a.ok('GET', '/home')).contacts.map((x) => [x.name, x.net]), [['Ramesh', 30000]]);
+  assert.equal((await a.ok('DELETE', kp)).net, -20000);
+  await a.ok('DELETE', `/contacts/${k}`);
+  await a.no(404, 'GET', `/contacts/${k}`);
+
   // Passwords and sessions
   const oldCookie = a.cookie;
   await anon.no(401, 'POST', '/recover', { identifier: '9876543210', recovery: 'nope', key: key('new') });

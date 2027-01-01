@@ -6,7 +6,7 @@ import { parseExpense } from './parse.js';
 import { listen, voiceSupported } from './voice.js';
 
 const app = document.getElementById('app');
-const state = { home: null, group: null, tab: 'expenses', invite: null, setup: null };
+const state = { home: null, group: null, contact: null, tab: 'expenses', invite: null, setup: null };
 
 // ---------- helpers ----------
 // Builds elements from plain values. Text is always inserted as text, never as HTML.
@@ -116,7 +116,7 @@ const confirmSheet = (title, message, label, action, cancel = 'Cancel') => {
 window.hisaabBack = () => {
   const open = [...document.querySelectorAll('dialog[open]')].at(-1);
   if (open) { open.close(); return true; }
-  if (state.group) { location.hash = ''; return true; }
+  if (state.group || state.contact) { location.hash = ''; return true; }
   return false;
 };
 
@@ -234,7 +234,7 @@ function recoverPage() {
 }
 function signedOut() {
   document.querySelectorAll('dialog').forEach((d) => d.close());
-  state.home = state.group = null;
+  state.home = state.group = state.contact = null;
   history.replaceState(null, '', '/');
   loginPage();
 }
@@ -253,7 +253,7 @@ function renderHome() {
   app.replaceChildren(
     h('header', { class: 'cover' }, h('div', { class: 'wrap' },
       h('div', { class: 'bar' }, h('strong', {}, 'Hisaab'), h('button', { type: 'button', onclick: accountSheet }, 'Account')),
-      h('p', {}, summary(net)), h('div', { class: 'total' }, rupees(net)))),
+      h('p', {}, state.home.contacts.length ? `In groups: ${summary(net).replace('You', 'you')}` : summary(net)), h('div', { class: 'total' }, rupees(net)))),
     h('main', { class: 'has-dock' }, h('div', { class: 'wrap' },
       h('h2', { class: 'section' }, 'Groups'),
       groups.length
@@ -261,9 +261,111 @@ function renderHome() {
           h('span', { class: 'grow' }, h('strong', {}, g.name), h('span', { class: 'small muted' }, g.members === 1 ? 'Only you' : `${g.members} people`)),
           h('span', { class: 'end' }, balanceText(g.net))))))
         : h('div', { class: 'empty' }, h('h2', {}, 'Start with a group'), h('p', { class: 'muted' }, 'Make one for your flat, a trip or your friends, then invite them.')),
-      downloadApp())),
+      khataSection(), downloadApp())),
     h('div', { class: 'dock' }, h('div', { class: 'wrap' }, button('Join with link', () => joinSheet()), button('New group', newGroupSheet, 'btn main'))));
 }
+
+// ---------- khata: money given to or taken from anyone, kept only for me ----------
+function khataSection() {
+  const { contacts } = state.home;
+  const net = contacts.reduce((n, c) => n + c.net, 0);
+  return [
+    h('div', { class: 'section-row' }, h('h2', { class: 'section' }, 'My khata'), contacts.length > 0 && balanceText(net)),
+    contacts.length > 0 && h('ul', { class: 'list' }, contacts.map((c) => h('li', {}, h('button', { class: 'item', type: 'button', onclick: () => { location.hash = `k=${c.id}`; } },
+      h('span', { class: 'grow' }, h('strong', {}, c.name)), h('span', { class: 'end' }, balanceText(c.net)))))),
+    h('p', { class: 'hint' }, 'Money you gave or took from anyone. They do not need the app, and only you can see this.'),
+    h('div', { class: 'row-btns' }, button('Add someone to khata', () => contactSheet())),
+  ];
+}
+// Opens the phone's own contact picker, which hands over only the person chosen.
+const canPickNative = () => window.HisaabAndroid?.version?.() >= 6;
+const canPick = () => canPickNative() || (!window.HisaabAndroid && !!navigator.contacts?.select);
+async function pickContact() {
+  if (canPickNative()) {
+    return new Promise((resolve) => {
+      window.hisaabContact = (name, phone) => resolve(name ? { name, phone } : null);
+      window.HisaabAndroid.pickContact();
+    });
+  }
+  const [c] = await navigator.contacts.select(['name', 'tel']);
+  return c ? { name: c.name?.[0] || '', phone: c.tel?.[0] || '' } : null;
+}
+function contactSheet(existing) {
+  const el = form({
+    fields: [
+      field('Name', { name: 'name', maxlength: 60, autocomplete: 'off', value: existing?.name || '' }),
+      field('Mobile number (optional)', { name: 'phone', type: 'tel', autocomplete: 'off', value: existing?.phone || '' }, 'Only used to send them a reminder on WhatsApp.'),
+    ],
+    label: existing ? 'Save changes' : 'Add to khata',
+    submit: async (v) => {
+      const r = await api(existing ? 'PUT' : 'POST', existing ? `/contacts/${existing.id}` : '/contacts', v);
+      s.dismiss();
+      if (existing) showContact(r); else location.hash = `k=${r.id}`;
+    },
+  });
+  const pick = canPick() && h('div', { class: 'row-btns' }, button('Pick from phone contacts', async () => {
+    const c = await pickContact();
+    if (!c) return;
+    const phone = normalizeIdentifier(c.phone);
+    el.elements.name.value = c.name.slice(0, 60);
+    el.elements.phone.value = phone?.[0] === '+' ? phone : '';
+    if (!phone) toast('That contact has no usable mobile number');
+  }));
+  const s = openSheet(existing ? 'Edit person' : 'Add to khata', pick, el,
+    existing && h('div', { class: 'row-btns' }, button('Delete from khata', () => {
+      s.dismiss();
+      confirmSheet(`Delete ${existing.name}?`, 'This also deletes every entry with them. It cannot be undone.', 'Delete', async () => {
+        await api('DELETE', `/contacts/${existing.id}`, {});
+        location.hash = '';
+      });
+    }, 'btn danger')));
+}
+function renderContact() {
+  const c = state.contact;
+  document.title = `${c.name} · Hisaab`;
+  app.replaceChildren(
+    h('header', { class: 'cover' }, h('div', { class: 'wrap' },
+      h('div', { class: 'bar' }, h('button', { type: 'button', onclick: () => { location.hash = ''; } }, '‹ My khata'), h('button', { type: 'button', onclick: () => contactSheet(c) }, 'Edit')),
+      h('h1', {}, c.name), h('div', { class: 'total' }, rupees(c.net)), h('p', {}, summary(c.net)))),
+    h('main', { class: 'has-dock' }, h('div', { class: 'wrap' },
+      c.net > 0 && h('div', { class: 'row-btns' }, h('a', { class: 'btn', href: whatsappLink(c.phone, reminder(c)), target: '_blank', rel: 'noopener' }, 'Remind on WhatsApp')),
+      c.entries.length
+        ? [h('h2', { class: 'section' }, 'Entries'), h('ul', { class: 'list' }, c.entries.map((e) => h('li', {}, h('button', { class: 'item', type: 'button', onclick: () => entrySheet(e.amount > 0, e) },
+          h('span', { class: 'grow' }, h('strong', {}, e.amount > 0 ? 'You gave' : 'You got'), h('span', { class: 'small muted' }, [dayLabel(e.date), e.note].filter(Boolean).join(', '))),
+          h('span', { class: 'end num' }, rupees(e.amount))))))]
+        : h('div', { class: 'empty' }, h('h2', {}, 'No entries yet'), h('p', { class: 'muted' }, `Note down what you gave ${c.name} or got from them.`)))),
+    h('div', { class: 'dock' }, h('div', { class: 'wrap' }, button('You got', () => entrySheet(false)), button('You gave', () => entrySheet(true), 'btn main'))));
+}
+function reminder(c) {
+  const upi = state.home.user.upi;
+  return `Hi ${c.name}, a reminder that ${rupees(c.net)} is pending from you to me, as per my khata.${upi ? `\nYou can pay by UPI: ${upi}` : ''}`;
+}
+function entrySheet(gave, existing) {
+  const c = state.contact, id = existing?.id || crypto.randomUUID(), path = `/contacts/${c.id}/entries/${id}`;
+  const s = openSheet(gave ? `You gave ${c.name}` : `You got from ${c.name}`,
+    form({
+      fields: [
+        sumField(Math.abs(existing?.amount || 0)).parts,
+        field('Note (optional)', { name: 'note', maxlength: 100, autocomplete: 'off', value: existing?.note || '' }),
+        field('Date', { name: 'date', type: 'date', value: existing?.date || today() }),
+      ],
+      label: existing ? 'Save changes' : 'Save entry',
+      submit: async (v) => {
+        const saved = await api('PUT', path, { isNew: !existing, gave, amount: sumValue(v.amount), note: v.note, date: v.date });
+        s.dismiss();
+        showContact(saved);
+        toast('Saved');
+      },
+    }),
+    existing && h('div', { class: 'row-btns' }, button('Delete entry', async () => {
+      const saved = await api('DELETE', path, {});
+      s.dismiss();
+      showContact(saved);
+      toast('Deleted');
+    }, 'btn danger')));
+  if (!existing) s.querySelector('[name=amount]').focus();
+}
+
 function newGroupSheet() {
   const s = openSheet('New group', form({
     fields: [field('Group name', { name: 'name', maxlength: 50, autocomplete: 'off', placeholder: 'Flat 302' })],
@@ -612,6 +714,35 @@ function voiceSheet() {
 }
 
 // ---------- adding and editing ----------
+// An amount box that also takes sums. onchange runs after every edit.
+function sumField(amount, onchange = () => {}) {
+  const amountInput = h('input', { type: 'text', name: 'amount', inputmode: 'decimal', autocomplete: 'off', placeholder: '0', 'aria-label': 'Amount in rupees', value: amount ? toInput(amount) : '', oninput: () => changed() });
+  // Phone number pads have no + or −, so offer them here. They go in where the cursor is.
+  const insert = (sign) => {
+    const [from, to] = [amountInput.selectionStart, amountInput.selectionEnd];
+    const before = amountInput.value.slice(0, from).replace(/[-+×÷\s]+$/, '');
+    if (!before) return;
+    amountInput.value = before + sign + amountInput.value.slice(to).replace(/^[-+×÷\s]+/, '');
+    amountInput.focus();
+    amountInput.setSelectionRange(before.length + 1, before.length + 1);
+    changed();
+  };
+  const signs = h('div', { class: 'signs', role: 'group', 'aria-label': 'Calculate the amount' }, [['+', 'Add'], ['−', 'Subtract'], ['×', 'Multiply'], ['÷', 'Divide']].map(([sign, label]) =>
+    h('button', { type: 'button', 'aria-label': label, onpointerdown: (e) => e.preventDefault(), onclick: () => insert(sign === '−' ? '-' : sign) }, sign)));
+  const result = h('p', { class: 'result num', 'aria-live': 'polite', hidden: true });
+  const changed = () => {
+    const typed = amountInput.value, sum = isSum(typed), answer = calculate(typed.replace(/[-+*/×÷−\s]+$/, ''));
+    amountInput.classList.toggle('long', typed.length > 10);
+    result.hidden = !sum;
+    result.textContent = answer ? `= ${rupees(answer)}` : 'Check this sum';
+    onchange();
+  };
+  return { input: amountInput, parts: [h('div', { class: 'amount' }, h('span', { 'aria-hidden': 'true' }, '₹'), amountInput), signs, result] };
+}
+function sumValue(typed) {
+  return calculate(typed) || (() => { throw new Error(isSum(typed) ? 'Finish or correct the sum in the amount' : 'Enter an amount'); })();
+}
+
 function expenseSheet(existing, draft, heard) {
   const g = state.group, id = existing?.id || crypto.randomUUID();
   // When editing, keep people who have since left if they are part of this expense.
@@ -623,20 +754,7 @@ function expenseSheet(existing, draft, heard) {
   let mode = isEqual ? 'equal' : 'exact';
   const exact = new Map(existing?.shares.map((s) => [s.memberId, toInput(s.amount)]) || []);
 
-  const amountInput = h('input', { type: 'text', name: 'amount', inputmode: 'decimal', autocomplete: 'off', placeholder: '0', 'aria-label': 'Amount in rupees', value: total0 ? toInput(total0) : '', oninput: () => update() });
-  // Phone number pads have no + or −, so offer them here. They go in where the cursor is.
-  const insert = (sign) => {
-    const [from, to] = [amountInput.selectionStart, amountInput.selectionEnd];
-    const before = amountInput.value.slice(0, from).replace(/[-+×÷\s]+$/, '');
-    if (!before) return;
-    amountInput.value = before + sign + amountInput.value.slice(to).replace(/^[-+×÷\s]+/, '');
-    amountInput.focus();
-    amountInput.setSelectionRange(before.length + 1, before.length + 1);
-    update();
-  };
-  const signs = h('div', { class: 'signs', role: 'group', 'aria-label': 'Calculate the amount' }, [['+', 'Add'], ['−', 'Subtract'], ['×', 'Multiply'], ['÷', 'Divide']].map(([sign, label]) =>
-    h('button', { type: 'button', 'aria-label': label, onpointerdown: (e) => e.preventDefault(), onclick: () => insert(sign === '−' ? '-' : sign) }, sign)));
-  const result = h('p', { class: 'result num', 'aria-live': 'polite', hidden: true });
+  const { input: amountInput, parts: amountParts } = sumField(total0, () => update());
   const list = h('ul', { class: 'people' });
   const status = h('p', { class: 'hint', 'aria-live': 'polite' });
   const modes = h('div', { class: 'seg', role: 'group', 'aria-label': 'How to split' }, [['equal', 'Equally'], ['exact', 'Exact amounts']].map(([value, label]) =>
@@ -668,10 +786,6 @@ function expenseSheet(existing, draft, heard) {
     update();
   }
   function update() {
-    const typed = amountInput.value, sum = isSum(typed), answer = calculate(typed.replace(/[-+*/×÷−\s]+$/, ''));
-    amountInput.classList.toggle('long', typed.length > 10);
-    result.hidden = !sum;
-    result.textContent = answer ? `= ${rupees(answer)}` : 'Check this sum';
     const total = calculate(amountInput.value) || 0;
     if (mode === 'equal') {
       const shares = new Map(equalShares().map((s) => [s.memberId, s.amount]));
@@ -689,7 +803,7 @@ function expenseSheet(existing, draft, heard) {
     draft?.warnings.length ? h('ul', { class: 'warn', role: 'alert' }, draft.warnings.map((w) => h('li', {}, w))) : null,
     form({
       fields: [
-        h('div', { class: 'amount' }, h('span', { 'aria-hidden': 'true' }, '₹'), amountInput), signs, result,
+        amountParts,
         field('What was it for?', { name: 'description', maxlength: 100, autocomplete: 'off', value: existing?.description || draft?.description || '' }),
         h('div', { class: 'two' },
           h('label', {}, 'Paid by', h('select', { name: 'paidBy' }, people.map((m) => h('option', { value: m.id, selected: m.id === (existing?.paidBy || draft?.paidBy || g.me) }, nameOf(m.id))))),
@@ -698,8 +812,7 @@ function expenseSheet(existing, draft, heard) {
       ],
       label: existing ? 'Save changes' : 'Add expense',
       submit: async (v) => {
-        const amount = calculate(v.amount);
-        if (!amount) throw new Error(isSum(v.amount) ? 'Finish or correct the sum in the amount' : 'Enter an amount');
+        const amount = sumValue(v.amount);
         if (!v.description.trim()) throw new Error('Say what it was for');
         const shares = mode === 'equal' ? equalShares() : exactShares();
         if (shares.some((x) => x.amount === null)) throw new Error('Check the amounts for each person');
@@ -719,25 +832,35 @@ function expenseSheet(existing, draft, heard) {
 
 // ---------- loading ----------
 let shown = '', newest = 0;
+const openContact = () => location.hash.match(/^#k=([0-9a-f-]{36})$/)?.[1];
 const openGroup = () => location.hash.match(/^#g=([0-9a-f-]{36})$/)?.[1];
 function showGroup(group) {
   newest++; // anything still loading is now out of date
   if (openGroup() !== group.id) return;
+  state.contact = null;
   state.group = group;
   renderGroup();
 }
+function showContact(contact) {
+  newest++;
+  if (openContact() !== contact.id) return;
+  state.group = null;
+  state.contact = contact;
+  renderContact();
+}
 // quiet: a background check, which must never cover newer data or interrupt a form.
 async function refresh({ quiet = false } = {}) {
-  const id = openGroup(), turn = quiet ? newest : ++newest;
+  const id = openGroup(), person = openContact(), turn = quiet ? newest : ++newest;
   const since = quiet && id && state.group?.id === id ? `?since=${state.group.version}` : '';
-  const data = await api('GET', id ? `/groups/${id}${since}` : '/home');
-  if (turn !== newest || openGroup() !== id || data.same) return;
+  const data = await api('GET', id ? `/groups/${id}${since}` : person ? `/contacts/${person}` : '/home');
+  if (turn !== newest || openGroup() !== id || openContact() !== person || data.same) return;
   if (quiet && document.querySelector('dialog[open]')) return;
   if (id) return showGroup(data);
+  if (person) return showContact(data);
   const now = JSON.stringify(data);
   if (quiet && now === shown) return;
   shown = now;
-  state.group = null;
+  state.group = state.contact = null;
   state.home = data;
   renderHome();
 }
@@ -778,7 +901,7 @@ window.addEventListener('hashchange', async () => {
 // An open group checks for other people's entries every 5 seconds; the home page every 20.
 let lastPoll = 0;
 const poll = () => {
-  if (!state.home || document.hidden || document.querySelector('dialog[open]')) return;
+  if (!state.home || document.hidden || openContact() || document.querySelector('dialog[open]')) return;
   lastPoll = Date.now();
   refresh({ quiet: true }).catch(() => {});
 };
