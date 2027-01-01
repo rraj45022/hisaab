@@ -76,6 +76,17 @@ try {
   assert.equal(view.expenses.length, 1);
   assert.deepEqual(Object.fromEntries(view.members.map((m) => [m.name, m.net])), { Asha: 17900, Bala: -17900 });
   assert.deepEqual(Object.fromEntries(view.members.map((m) => [m.name, m.contact])), { Asha: '+919876543210', Bala: 'bala@x.com' });
+  // UPI IDs: only your own, visible to your groups, and every change is on record
+  await anon.no(401, 'POST', '/upi', { upi: 'eve@ybl' });
+  await b.no(400, 'POST', '/upi', { upi: 'not a upi' });
+  await b.no(400, 'POST', '/upi', { upi: 'a@b.com&am=1' });
+  await b.ok('POST', '/upi', { upi: ' Bala@OkAxis ' });
+  const seen = await a.ok('GET', `/groups/${g}?since=${view.version}`);
+  assert.deepEqual(Object.fromEntries(seen.members.map((m) => [m.name, m.upi])), { Asha: null, Bala: 'bala@okaxis' });
+  assert.match(seen.activity[0].text, /set their UPI ID to bala@okaxis/);
+  await b.ok('POST', '/upi', { upi: '' });
+  view = await b.ok('GET', `/groups/${g}`);
+  assert.ok(view.members.every((m) => m.upi === null));
   // Background checks: cheap when nothing changed, complete when something did, closed to outsiders
   assert.deepEqual(await b.ok('GET', `/groups/${g}?since=${view.version}`), { status: 200, same: true });
   assert.equal((await b.ok('GET', `/groups/${g}?since=${view.version - 1}`)).expenses.length, 1);

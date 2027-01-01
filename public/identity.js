@@ -11,6 +11,12 @@ export function normalizeIdentifier(input) {
   return null;
 }
 
+// A UPI ID such as name@okaxis or 9876543210@ybl.
+export function normalizeUpi(input) {
+  const s = typeof input === 'string' ? input.trim().toLowerCase() : '';
+  return /^[a-z0-9][a-z0-9._-]{1,99}@[a-z][a-z0-9]{1,49}$/.test(s) ? s : null;
+}
+
 // Stretches the password on the device. The password itself is never sent anywhere.
 export async function deriveKey(identifier, password) {
   const enc = new TextEncoder();

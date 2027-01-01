@@ -92,6 +92,9 @@ input:focus, select:focus { border-color: var(--accent); outline: none; }
 .hint { font-weight: 400; font-size: 15px; color: var(--muted); margin-top: 6px; }
 .error { color: var(--owe); font-weight: 550; margin-top: 14px; }
 form .btn.wide { margin-top: 22px; }
+.pay { margin-top: 14px; overflow-wrap: anywhere; }
+.pay .btn { margin-top: 10px; }
+.pay a:not([href]) { opacity: .55; }
 .code { font-size: 25px; font-weight: 650; letter-spacing: .06em; text-align: center; padding: 18px 8px; margin: 18px 0; border-radius: 12px; background: var(--accent-soft); user-select: all; overflow-wrap: anywhere; }
 .code.small { font-size: 18px; letter-spacing: 0; }
 

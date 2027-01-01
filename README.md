@@ -44,7 +44,9 @@ You can type the same sentences. Nothing is saved until you press **Add expense*
 ## Who can see and change what
 
 - Everyone in a group sees all of that group's expenses. People outside it see nothing.
-- Members of a group can see each other's mobile number or email, so they can send bills by WhatsApp or email.
+- Members of a group can see each other's mobile number or email, so they can send bills by WhatsApp or email,
+  and any UPI ID a person adds. Changes to a UPI ID are listed in **Activity**.
+- Hisaab opens UPI apps but never handles money and cannot tell whether a payment succeeded.
 - An expense can be changed or deleted by whoever added it, whoever paid, or a group admin. Every change is listed in **Activity**.
 - Nobody can sign up without an invite link.
 

@@ -83,6 +83,19 @@ public class MainActivityTest {
         assertEquals("mailto:a@b.com?subject=Hi&body=Bill", mail.getDataString());
     }
 
+    @Test public void letsThePersonChooseAUpiApp() {
+        connect("hisaab.me.workers.dev");
+        var client = shadowOf(web()).getWebViewClient();
+        String link = "upi://pay?pa=amit@okaxis&pn=Amit&am=161.33&cu=INR&tn=Hisaab";
+        assertTrue(client.shouldOverrideUrlLoading(web(), to(link)));
+        Intent chooser = shadowOf(app).getNextStartedActivity();
+        assertEquals(Intent.ACTION_CHOOSER, chooser.getAction());
+        Intent pay = chooser.getParcelableExtra(Intent.EXTRA_INTENT);
+        assertEquals(link, pay.getDataString());
+        assertTrue(client.shouldOverrideUrlLoading(web(), to("upi://mandate?pa=x@y")));
+        assertNull(shadowOf(app).getNextStartedActivity());
+    }
+
     @Test public void offersToRetryWhenOffline() {
         connect("hisaab.me.workers.dev");
         shadowOf(web()).getWebViewClient().onReceivedError(web(), to("https://hisaab.me.workers.dev/"), null);

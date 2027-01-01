@@ -1,6 +1,7 @@
 import { normalizeIdentifier, deriveKey } from './identity.js';
 import { toPaise, toInput, calculate, isSum, rupees, splitEqually, suggestPayments } from './money.js';
 import { billMessage, whatsappLink, emailLink } from './message.js';
+import { upiLink } from './upi.js';
 import { parseExpense } from './parse.js';
 import { listen, voiceSupported } from './voice.js';
 
@@ -302,9 +303,28 @@ async function checkForUpdates() {
     confirmSheet('Update available', `Version ${latest.name} will download in your browser. Open the file when it finishes and tap Update. Your account and expenses stay as they are.`, 'Download', async () => app.update());
   }
 }
+function upiSheet(current, after) {
+  const s = openSheet('Your UPI ID', form({
+    fields: [
+      field('UPI ID', { name: 'upi', value: current || '', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', inputmode: 'email', placeholder: 'name@okaxis' },
+        'Find it in your UPI app’s profile. People in your groups can see it and pay you there. Check it carefully.'),
+    ],
+    label: 'Save',
+    submit: async (v) => {
+      const { upi } = await post('/upi', { upi: v.upi.trim() });
+      state.home.user.upi = upi;
+      s.dismiss();
+      await after?.();
+      toast(upi ? 'UPI ID saved' : 'UPI ID removed');
+    },
+  }));
+}
 function accountSheet() {
   const { user } = state.home;
   const s = openSheet(user.name, h('p', { class: 'muted' }, user.identifier),
+    h('h3', { class: 'section' }, 'Get paid by UPI'),
+    h('p', { class: user.upi ? '' : 'muted' }, user.upi || 'Add your UPI ID so people can pay you from Hisaab.'),
+    h('div', { class: 'row-btns' }, button(user.upi ? 'Change UPI ID' : 'Add UPI ID', () => { s.dismiss(); upiSheet(user.upi, accountSheet); })),
     h('h3', { class: 'section' }, 'Change password'),
     form({
       fields: [
@@ -420,23 +440,48 @@ function balancesTab() {
     payments.length
       ? h('ul', { class: 'list' }, payments.map((p) => h('li', { class: 'item' },
         h('span', { class: 'grow' }, h('strong', {}, `${nameOf(p.from)} ${p.from === g.me ? 'pay' : 'pays'} ${p.to === g.me ? 'you' : nameOf(p.to)}`), h('span', { class: 'num' }, rupees(p.amount))),
-        h('button', { class: 'mini', type: 'button', onclick: () => settleSheet(p) }, 'Record'))))
+        h('button', { class: 'mini', type: 'button', onclick: () => settleSheet(p) }, p.from === g.me ? 'Pay' : 'Record'))))
       : h('p', { class: 'muted' }, 'Everyone is settled up.'),
+    !member(g.me).upi && payments.some((p) => p.to === g.me) && h('button', { class: 'link', type: 'button', onclick: () => upiSheet('', refresh) }, 'Add your UPI ID so they can pay you'),
     h('h2', { class: 'section' }, 'Everyone’s balance'),
     h('ul', { class: 'list' }, people.map((m) => h('li', { class: 'item' }, h('span', { class: 'grow' }, nameOf(m.id)),
       m.net ? h('span', { class: `num ${m.net > 0 ? 'get' : 'owe'}` }, h('span', { class: 'small' }, `${m.id === g.me ? (m.net > 0 ? 'get back' : 'owe') : m.net > 0 ? 'gets back' : 'owes'} `), rupees(m.net)) : h('span', { class: 'muted' }, 'Settled')))),
   ];
 }
+const onPhone = isApple || /Android/.test(navigator.userAgent) || !!window.HisaabAndroid;
+// Opens the phone's UPI apps, or explains what to do where that is not possible.
+function payOptions(to, amountInput) {
+  if (!to.upi) return h('p', { class: 'warn' }, `${to.name} has not added a UPI ID yet. ${to.joined ? 'Ask them to add it in Account.' : 'They can add it after joining.'} You can still pay another way and record it here.`);
+  const app = window.HisaabAndroid, oldApp = app && !(app.version?.() >= 5);
+  const pay = h('a', { class: 'btn main wide' });
+  const update = () => {
+    const amount = toPaise(amountInput.value);
+    pay.textContent = amount ? `Pay ${rupees(amount)} by UPI` : 'Enter an amount to pay';
+    if (amount) pay.href = upiLink({ upi: to.upi, name: to.name, amount, note: `Hisaab ${state.group.name}` });
+    else pay.removeAttribute('href');
+  };
+  amountInput.addEventListener('input', update);
+  update();
+  return h('div', { class: 'pay' },
+    h('p', {}, h('span', { class: 'muted' }, 'UPI ID: '), h('strong', {}, to.upi)),
+    oldApp ? h('p', { class: 'warn' }, 'To open your UPI apps from here, update Hisaab in Account, then Check for updates.') : onPhone && pay,
+    button('Copy UPI ID', () => copy(to.upi), 'btn wide'),
+    h('p', { class: 'hint' }, `Check the name your UPI app shows before paying. If it refuses the payment, copy the UPI ID and pay from inside that app.${isApple ? ' iPhones may open one UPI app instead of a list.' : ''}`));
+}
 function settleSheet(p) {
-  const id = crypto.randomUUID();
-  const s = openSheet('Record a payment',
-    h('p', { class: 'heard' }, `${nameOf(p.from)} paid ${p.to === state.group.me ? 'you' : nameOf(p.to)}`),
+  const id = crypto.randomUUID(), paying = p.from === state.group.me, to = member(p.to);
+  const amountInput = h('input', { type: 'text', name: 'amount', inputmode: 'decimal', autocomplete: 'off', 'aria-label': 'Amount', value: toInput(p.amount) });
+  const s = openSheet(paying ? `Pay ${to.name}` : 'Record a payment',
+    !paying && h('p', { class: 'heard' }, `${nameOf(p.from)} paid ${p.to === state.group.me ? 'you' : nameOf(p.to)}`),
     form({
       fields: [
-        h('div', { class: 'amount' }, h('span', { 'aria-hidden': 'true' }, '₹'), h('input', { type: 'text', name: 'amount', inputmode: 'decimal', 'aria-label': 'Amount', value: toInput(p.amount) })),
-        h('p', { class: 'hint' }, 'Hisaab does not move money. Pay by UPI or cash, then record it here.'),
+        h('div', { class: 'amount' }, h('span', { 'aria-hidden': 'true' }, '₹'), amountInput),
+        paying && payOptions(to, amountInput),
+        paying && h('h3', { class: 'section' }, 'After you have paid'),
+        h('p', { class: 'hint' }, paying ? 'Hisaab cannot see whether a payment went through. Record it once your UPI app says it succeeded, or if you paid in cash.'
+          : 'Hisaab does not move money. Record the payment here once it has been made.'),
       ],
-      label: 'Record payment',
+      label: paying ? 'I have paid, record it' : 'Record payment',
       submit: async (v) => {
         const amount = toPaise(v.amount);
         if (!amount) throw new Error('Enter an amount');

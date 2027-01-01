@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { upiLink } from '../public/upi.js';
 import { billMessage, emailLink, whatsappLink } from '../public/message.js';
 import { parseExpense } from '../public/parse.js';
 import { calculate, toPaise, splitEqually, suggestPayments } from '../public/money.js';
@@ -93,4 +94,8 @@ test('bill messages', () => {
   const mail = new URL(emailLink('a?cc=x@b.com', 'Tea & snacks', one));
   assert.equal(mail.searchParams.get('subject'), 'Tea & snacks');
   assert.equal(mail.searchParams.get('cc'), null);
+});
+test('UPI links', () => {
+  const link = upiLink({ upi: 'amit.k@okaxis', name: 'Amit & Co', amount: 16133, note: 'Hisaab Flat #302&am=1' });
+  assert.equal(link, 'upi://pay?pa=amit.k@okaxis&pn=Amit%20Co&am=161.33&cu=INR&tn=Hisaab%20Flat%20302%20am%201');
 });

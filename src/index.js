@@ -1,5 +1,5 @@
 // Hisaab API. Runs on Cloudflare Workers with a D1 (SQLite) database.
-import { normalizeIdentifier } from '../public/identity.js';
+import { normalizeIdentifier, normalizeUpi } from '../public/identity.js';
 
 const MINUTE = 60_000, DAY = 86_400_000;
 const SESSION_DAYS = 60, INVITE_DAYS = 7;
@@ -76,7 +76,7 @@ async function startSession(env, userId) {
   return cookie(token, SESSION_DAYS * 86_400);
 }
 const findUser = (env, tokenHash) => env.DB.prepare(
-  `SELECT u.id, u.name, u.identifier FROM sessions s JOIN users u ON u.id = s.user_id
+  `SELECT u.id, u.name, u.identifier, p.upi FROM sessions s JOIN users u ON u.id = s.user_id LEFT JOIN upi_ids p ON p.user_id = u.id
    WHERE s.token_hash = ? AND s.expires_at > ?`,
 ).bind(tokenHash, Date.now());
 
@@ -117,8 +117,9 @@ const NET_SQL = `
 const groupReads = (env, g) => [
   env.DB.prepare(
     `SELECT m.id, m.name, m.is_admin AS isAdmin, m.active, m.user_id IS NOT NULL AS joined,
-       CASE WHEN m.active = 1 THEN u.identifier END AS contact -- lets members send each other bills
-     FROM members m LEFT JOIN users u ON u.id = m.user_id WHERE m.group_id = ? ORDER BY m.name COLLATE NOCASE`,
+       CASE WHEN m.active = 1 THEN u.identifier END AS contact, -- lets members send each other bills
+       CASE WHEN m.active = 1 THEN p.upi END AS upi
+     FROM members m LEFT JOIN users u ON u.id = m.user_id LEFT JOIN upi_ids p ON p.user_id = m.user_id WHERE m.group_id = ? ORDER BY m.name COLLATE NOCASE`,
   ).bind(g),
   env.DB.prepare(
     `SELECT id, kind, description, amount, paid_by AS paidBy, created_by AS createdBy, date
@@ -312,7 +313,7 @@ const routes = {
        WHERE m.user_id = ? AND m.active = 1
        ORDER BY COALESCE((SELECT MAX(created_at) FROM activity a WHERE a.group_id = g.id), g.created_at) DESC`,
     ).bind(user.id).all();
-    return { user: { name: user.name, identifier: user.identifier }, groups: results };
+    return { user: { name: user.name, identifier: user.identifier, upi: user.upi }, groups: results };
   },
 
   async 'POST /password'({ env, user, body }) {
@@ -321,6 +322,22 @@ const routes = {
     if (!sameString(await hashKey(env, row.key_salt, derivedKey(body.oldKey)), row.key_hash)) fail(403, 'Your current password is wrong');
     const recovery = await setPassword(env, user.id, derivedKey(body.key));
     return { data: { recovery }, setCookie: await startSession(env, user.id) };
+  },
+
+  // Payments go wherever this points, so every change is shown in each group's activity.
+  async 'POST /upi'({ env, user, body }) {
+    const upi = body.upi === '' ? null : normalizeUpi(body.upi) || fail(400, 'Enter a valid UPI ID, such as name@okaxis');
+    if (upi === user.upi) return { upi };
+    await limit(env, `upi:${user.id}`, 10, 60 * MINUTE);
+    await env.DB.batch([
+      upi
+        ? env.DB.prepare('INSERT INTO upi_ids (user_id, upi) VALUES (?1, ?2) ON CONFLICT(user_id) DO UPDATE SET upi = ?2').bind(user.id, upi)
+        : env.DB.prepare('DELETE FROM upi_ids WHERE user_id = ?').bind(user.id),
+      env.DB.prepare(
+        'INSERT INTO activity (group_id, actor, text, created_at) SELECT group_id, name, ?, ? FROM members WHERE user_id = ? AND active = 1',
+      ).bind(upi ? `set their UPI ID to ${upi}` : 'removed their UPI ID', Date.now(), user.id),
+    ]);
+    return { upi };
   },
 
   async 'POST /groups'({ env, user, body }) {
@@ -499,11 +516,27 @@ async function handle(req, env) {
   return result.setCookie ? json(200, result.data, result.setCookie) : json(200, result);
 }
 
+const UPI_TABLE = `CREATE TABLE IF NOT EXISTS upi_ids (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, upi TEXT NOT NULL)`;
+
+// The first request after upgrading an older database creates the new table and tries again.
+// Nothing was saved by the failed attempt: every batch is all or nothing.
+async function handleAndUpgrade(req, env) {
+  const again = req.clone();
+  try {
+    return await handle(req, env);
+  } catch (e) {
+    if (!/no such table: upi_ids/.test(e.message)) throw e;
+    await env.DB.prepare(UPI_TABLE).run();
+    return handle(again, env);
+  }
+}
+
 export default {
   async fetch(req, env) {
     if (!new URL(req.url).pathname.startsWith('/api/')) return env.ASSETS.fetch(req);
     try {
-      return await handle(req, env);
+      return await handleAndUpgrade(req, env);
     } catch (e) {
       if (e instanceof HttpError) return json(e.status, { error: e.message });
       console.error(e);

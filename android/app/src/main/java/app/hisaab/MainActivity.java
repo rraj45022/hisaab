@@ -131,6 +131,10 @@ public class MainActivity extends Activity {
                 if ("mailto".equals(uri.getScheme())) {
                     try { startActivity(new Intent(Intent.ACTION_SENDTO, uri)); } catch (ActivityNotFoundException ignored) { }
                 }
+                // "Pay by UPI": let the person choose among their UPI apps every time.
+                if ("upi".equals(uri.getScheme()) && "pay".equals(uri.getHost())) {
+                    startActivity(Intent.createChooser(new Intent(Intent.ACTION_VIEW, uri), "Pay with"));
+                }
                 return true;
             }
 
