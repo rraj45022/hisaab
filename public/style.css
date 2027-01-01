@@ -90,6 +90,7 @@ main.has-dock { padding-bottom: 130px; }
 .dock .wrap { display: flex; gap: 10px; }
 .dock .btn { flex: 1; display: flex; gap: 8px; align-items: center; justify-content: center; min-height: 54px; }
 .dock .btn.main { flex: 1.6; }
+.dock .mic-btn { flex: 0 0 58px; padding: 0; }
 .dock svg { width: 22px; height: 22px; }
 
 .auth { max-width: 420px; margin: 0 auto; padding: 24px 20px 60px; }

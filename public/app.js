@@ -2,7 +2,7 @@ import { normalizeIdentifier, deriveKey } from './identity.js';
 import { toPaise, toInput, calculate, isSum, rupees, splitEqually, suggestPayments } from './money.js';
 import { billMessage, whatsappLink, emailLink } from './message.js';
 import { upiLink } from './upi.js';
-import { parseExpense } from './parse.js';
+import { parseExpense, parseKhata } from './parse.js';
 import { listen, voiceSupported } from './voice.js';
 
 const app = document.getElementById('app');
@@ -274,7 +274,7 @@ function renderHome() {
       khata && h('p', { class: 'hint private' }, 'Only you can see your khata, unless you share it with someone.'),
       !khata && downloadApp())),
     h('div', { class: 'dock' }, h('div', { class: 'wrap' }, khata
-      ? button('Add a person', () => contactSheet(), 'btn main')
+      ? [button('Add a person', () => contactSheet()), button([micIcon(), 'Say an entry'], () => khataVoiceSheet(), 'btn main')]
       : [button('Join with link', () => joinSheet()), button('New group', newGroupSheet, 'btn main')])));
 }
 
@@ -381,7 +381,8 @@ function renderContact() {
           h('span', { class: 'grow' }, h('strong', {}, e.amount > 0 ? 'You gave' : 'You got'), h('span', { class: 'small muted' }, [dayLabel(e.date), e.note, c.shared && !e.byMe && `added by ${c.name}`].filter(Boolean).join(', '))),
           h('span', { class: 'end num' }, rupees(e.amount))))))]
         : h('div', { class: 'empty' }, h('h2', {}, 'No entries yet'), h('p', { class: 'muted' }, `Note down what you gave ${c.name} or got from them.`)))),
-    h('div', { class: 'dock' }, h('div', { class: 'wrap' }, button('You got', () => entrySheet(false)), button('You gave', () => entrySheet(true), 'btn main'))));
+    h('div', { class: 'dock' }, h('div', { class: 'wrap' }, h('button', { class: 'btn mic-btn', type: 'button', 'aria-label': 'Say an entry', onclick: () => khataVoiceSheet(c) }, micIcon()),
+      button('You got', () => entrySheet(false)), button('You gave', () => entrySheet(true), 'btn main'))));
 }
 function theirEntry(e) {
   const { name } = state.contact;
@@ -416,6 +417,52 @@ function entrySheet(gave, existing) {
       toast('Deleted');
     }, 'btn danger')));
   if (!existing) s.querySelector('[name=amount]').focus();
+}
+
+// The open person may be newer than the home list, so make sure they are included.
+const khataPeople = (person) => [...(person ? [person] : []), ...state.home.contacts.filter((c) => c.id !== person?.id)];
+// Shows what was understood from speech. Nothing is saved until the person agrees.
+function heardEntrySheet(draft, heard, person, people) {
+  const id = crypto.randomUUID();
+  let gave = draft.gave, added = null;
+  const ways = h('div', { class: 'seg', role: 'group', 'aria-label': 'Did you give or get this money?' }, [[true, 'You gave'], [false, 'You got']].map(([value, label]) =>
+    h('button', { type: 'button', onclick: () => { gave = value; draw(); } }, label)));
+  const draw = () => [...ways.children].forEach((b, i) => b.setAttribute('aria-pressed', String(gave === (i === 0))));
+  const newName = field('Name of new person', { name: 'newName', maxlength: 60, autocomplete: 'off', value: draft.newName });
+  const choice = draft.personId || (draft.newName && !draft.similar ? 'new' : '');
+  const who = h('select', { name: 'person', onchange: () => { newName.hidden = who.value !== 'new'; } },
+    h('option', { value: '', selected: !choice }, 'Choose a person'),
+    people.map((p) => h('option', { value: p.id, selected: p.id === choice }, p.name)),
+    h('option', { value: 'new', selected: choice === 'new' }, 'New person'));
+  newName.hidden = choice !== 'new';
+  draw();
+  const s = openSheet('Check this entry',
+    h('p', { class: 'heard' }, h('span', { class: 'muted' }, 'Heard: '), `“${heard}”`),
+    h('button', { class: 'link', type: 'button', onclick: () => { s.dismiss(); khataVoiceSheet(person); } }, 'Not right? Say it again'),
+    draft.warnings.length ? h('ul', { class: 'warn', role: 'alert' }, draft.warnings.map((w) => h('li', {}, w))) : null,
+    form({
+      fields: [
+        sumField(draft.amount || 0).parts,
+        h('div', { class: 'field' }, ways),
+        h('label', {}, 'Person', who), newName,
+        field('Note (optional)', { name: 'note', maxlength: 100, autocomplete: 'off', value: draft.note }),
+        field('Date', { name: 'date', type: 'date', value: today(draft.daysAgo) }),
+      ],
+      label: 'Save entry',
+      submit: async (v) => {
+        const amount = sumValue(v.amount);
+        if (gave === null) throw new Error('Choose You gave or You got');
+        if (!v.person) throw new Error('Choose the person');
+        if (v.person === 'new' && !v.newName.trim()) throw new Error('Enter the name of the new person');
+        // If saving the entry fails after adding the person, trying again must not add them twice.
+        if (v.person === 'new') added ||= (await post('/contacts', { name: v.newName })).id;
+        const to = v.person === 'new' ? added : v.person;
+        const saved = await api('PUT', `/contacts/${to}/entries/${id}`, { isNew: true, gave, amount, note: v.note, date: v.date });
+        s.dismiss();
+        if (openContact() === to) showContact(saved); else location.hash = `k=${to}`;
+        toast(gave ? `You gave ${saved.name} ${rupees(amount)}` : `You got ${rupees(amount)} from ${saved.name}`);
+      },
+    }));
 }
 
 function newGroupSheet() {
@@ -726,31 +773,51 @@ function activityTab() {
 
 // ---------- adding by voice ----------
 // Does this sound like a whole sentence, or is the person still thinking?
+const TRAILS_OFF = /\b(for|with|and|or|paid|split|by|between|among|except|without|to|from|of|the|a|rupees|rs|hundred and|gave|got|ko|se|ne|ke)$/i;
 function soundsFinished(words) {
-  if (/\b(for|with|and|or|paid|split|by|between|among|except|without|to|of|the|a|rupees|rs|hundred and)$/i.test(words)) return false;
+  if (TRAILS_OFF.test(words)) return false;
   const draft = parseExpense(words, activeMembers(), state.group.me);
   return !!(draft.amount && draft.description);
 }
 function voiceSheet() {
+  listenSheet({
+    title: 'Say an expense', example: '358 split for Zomato order', tip: 'Try “Amit paid 1200 for dinner with Priya”.', finished: soundsFinished,
+    use: (words) => expenseSheet(null, parseExpense(words, activeMembers(), state.group.me), words),
+  });
+}
+// person is the one whose khata page is open, if any.
+function khataVoiceSheet(person) {
+  const people = khataPeople(person), read = (words) => parseKhata(words, people, person?.id);
+  const name = (person || people[0])?.name.split(' ')[0] || 'Ramesh';
+  listenSheet({
+    title: 'Say an entry', example: `Gave ${name} 500 for petrol`,
+    tip: person ? 'Try “gave 500 for petrol” or “got 200 back”.' : `Try “gave ${name} 500 for petrol” or “${name} se 200 liye”.`,
+    finished: (words) => {
+      const d = read(words);
+      return !TRAILS_OFF.test(words) && !!d.amount && d.gave !== null && !!(d.personId || d.newName);
+    },
+    use: (words) => heardEntrySheet(read(words), words, person, people),
+  });
+}
+function listenSheet({ title, example, tip: hint, finished, use: open }) {
   let session = null;
   const said = h('div', { class: 'said idle', 'aria-live': 'polite' }, '');
   const mic = h('button', { type: 'button', class: 'mic' }, micIcon());
   const done = h('button', { type: 'button', class: 'btn main wide', onclick: () => session?.done() }, 'Done');
   const tip = h('p', { class: 'hint' });
-  const input = h('input', { type: 'text', 'aria-label': 'Type an expense', placeholder: '358 split for Zomato order', maxlength: 200, autocomplete: 'off' });
+  const input = h('input', { type: 'text', 'aria-label': 'Type it instead', placeholder: example, maxlength: 200, autocomplete: 'off' });
   const typing = h('form', { onsubmit: (e) => { e.preventDefault(); if (input.value.trim()) use(input.value.trim()); } }, input, h('button', { class: 'btn', type: 'submit' }, 'Use'));
   const show = (message, idle) => { said.textContent = message; said.classList.toggle('idle', idle); };
   const use = (words) => {
-    const draft = parseExpense(words, activeMembers(), state.group.me);
     s.dismiss();
-    expenseSheet(null, draft, words);
+    open(words);
   };
   const setListening = (on) => {
     mic.classList.toggle('on', on);
     mic.setAttribute('aria-label', on ? 'Done speaking' : 'Start listening');
     done.hidden = true;
     typing.hidden = on;
-    tip.textContent = on ? 'Take your time. Pauses are fine.' : `Try “Amit paid 1200 for dinner with Priya”.${isApple ? ' You can also tap the box and use the mic on your keyboard.' : ''}`;
+    tip.textContent = on ? 'Take your time. Pauses are fine.' : `${hint}${isApple ? ' You can also tap the box and use the mic on your keyboard.' : ''}`;
   };
   const begin = () => {
     show('Listening…', true);
@@ -759,11 +826,11 @@ function voiceSheet() {
       words: (words) => { show(words, false); done.hidden = false; },
       final: use,
       error: (message) => { setListening(false); show(message, true); },
-      finished: soundsFinished,
+      finished,
     });
   };
   mic.addEventListener('click', () => (mic.classList.contains('on') ? session.done() : begin()));
-  const s = openSheet('Say an expense', h('div', { class: 'voice' }, said, mic, tip, done, typing));
+  const s = openSheet(title, h('div', { class: 'voice' }, said, mic, tip, done, typing));
   s.addEventListener('close', () => session?.cancel());
   if (voiceSupported) begin();
   else { setListening(false); show('This browser cannot listen. Type it below, or use Chrome or the Android app.', true); }

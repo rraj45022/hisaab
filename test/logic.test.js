@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { UPGRADES } from '../src/schema.js';
 import { upiLink } from '../public/upi.js';
 import { billMessage, emailLink, whatsappLink } from '../public/message.js';
-import { parseExpense } from '../public/parse.js';
+import { parseExpense, parseKhata } from '../public/parse.js';
 import { calculate, toPaise, splitEqually, suggestPayments } from '../public/money.js';
 import { normalizeIdentifier } from '../public/identity.js';
 
@@ -103,4 +103,69 @@ test('UPI links', () => {
 test('the server can create every table added after the first release', () => {
   const sql = ['0002_upi', '0003_khata', '0004_shared_khata'].map((f) => readFileSync(`migrations/${f}.sql`, 'utf8')).join('\n').replace(/--.*$/gm, '');
   assert.deepEqual(UPGRADES, sql.split(';').map((q) => q.replace(/\s+/g, ' ').trim()).filter(Boolean).map((q) => q.replace(/\b(contacts|khata|upi_ids) \(/, '$1 (')));
+});
+test('spoken khata entries', () => {
+  const people = [{ id: 'R', name: 'Ramesh Kumar' }, { id: 'S', name: 'Suresh' }, { id: 'A', name: 'Anil Sharma' }, { id: 'P', name: 'Petrol Pump' }];
+  const G = true, T = false;
+  for (const [text, amount, person, gave, note = '', daysAgo = 0] of [
+    ['gave Ramesh 500 for petrol', 500, 'R', G, 'Petrol'],
+    ['I gave 500 to Ramesh', 500, 'R', G],
+    ['Ramesh gave me 500', 500, 'R', T],
+    ['Ramesh gave 500 for rent', 500, 'R', T, 'Rent'],
+    ['got ₹1,200 from Suresh yesterday', 1200, 'S', T, '', 1],
+    ['Suresh took 300 from me for auto fare', 300, 'S', G, 'Auto fare'],
+    ['took 300 from Suresh', 300, 'S', T],
+    ['Ramesh borrowed 2000', 2000, 'R', G],
+    ['borrowed 2000 from Ramesh', 2000, 'R', T],
+    ['lent Suresh two thousand for school fees', 2000, 'S', G, 'School fees'],
+    ['Suresh returned 400', 400, 'S', T],
+    ['returned 400 to Suresh', 400, 'S', G],
+    ['I owe Ramesh 250 for lunch', 250, 'R', T, 'Lunch'],
+    ['Ramesh owes me 250', 250, 'R', G],
+    ['paid 700 to Sharma ji', 700, 'A', G, 'Ji'],
+    ['gave 500 for petrol to Ramesh', 500, 'R', G, 'Petrol'],
+    ['received 500 from Ramesh Kumar', 500, 'R', T],
+    ['500 paid by Ramesh', 500, 'R', T],
+    ['Ramesh ko 500 diye', 500, 'R', G],
+    ['maine Ramesh ko petrol ke liye 500 rupaye diye', 500, 'R', G, 'Petrol'],
+    ['Suresh se 300 liye', 300, 'S', T],
+    ['Suresh ne 300 liye', 300, 'S', G],
+    ['Suresh ne 300 diye', 300, 'S', T],
+    ['Ramesh ne 500 wapas kiye', 500, 'R', T],
+    ['mujhe Suresh se 300 mile', 300, 'S', T],
+    ['Suresh ne mujhse kal 300 liye', 300, 'S', G, '', 1],
+    ['Ramesh ko 500 dene hain', 500, 'R', T],
+    ['Ramesh se 500 lene hain', 500, 'R', G],
+    ['Ramesh 500', 500, 'R', null],
+    ['Ramesh 500 diye', 500, 'R', null],
+    ['gave Ramesh 500 and got 200 back', 500, 'R', null],
+    ['need to pay Ramesh 500', 500, 'R', null],
+  ]) {
+    const r = parseKhata(text, people);
+    const want = { amount: amount * 100, person, gave, daysAgo }, got = { amount: r.amount, person: r.personId, gave: r.gave, daysAgo: r.daysAgo };
+    if (gave !== null) { want.note = note; got.note = r.note; assert.deepEqual(r.warnings, [], text); } else assert.ok(r.warnings.length, text);
+    assert.deepEqual(got, want, text);
+  }
+  // On someone's page the name can be left out
+  for (const [text, gave] of [['gave 500 for petrol', G], ['got 200 back', T], ['he gave me 500', T], ['she took 500', G], ['gave him 500', G],
+    ['usne 500 diye', T], ['usko 500 diye', G], ['usse 500 liye', T], ['500 diye', G], ['returned 500', null]]) {
+    const r = parseKhata(text, people, 'R');
+    assert.deepEqual([r.personId, r.gave], ['R', gave], text);
+  }
+  assert.match(parseKhata('gave Suresh 500', people, 'R').warnings[0], /Suresh/);
+  // New, similar and repeated names are never guessed silently
+  let r = parseKhata('gave 500 to Mohan Lal for tiles', people);
+  assert.deepEqual([r.personId, r.newName, r.gave, r.note], [null, 'Mohan Lal', G, 'Tiles']);
+  assert.equal(parseKhata('mohan ko 500 diye', people).newName, 'mohan');
+  r = parseKhata('gave Ramesh Patil 500', people);
+  assert.deepEqual([r.personId, r.newName, r.similar], [null, 'Ramesh Patil', true]);
+  r = parseKhata('gave Ramesh 500', [...people, { id: 'R2', name: 'Ramesh Patil' }]);
+  assert.deepEqual([r.personId, r.newName], [null, '']);
+  for (const text of ['', 'to', 'ko', 'gave', 'from me', 'owes', '500']) assert.ok(parseKhata(text, people).warnings.length, text);
+});
+test('a reason is not mistaken for a person', () => {
+  const people = [{ id: 'R', name: 'Ramesh' }, { id: 'P', name: 'Petrol Pump' }];
+  assert.match(parseKhata('gave 500 for petrol', people).warnings[0], /check that this is for Petrol Pump/);
+  const r = parseKhata('gave 500 for petrol', people, 'R');
+  assert.deepEqual([r.personId, r.note, r.warnings], ['R', 'Petrol', []]);
 });

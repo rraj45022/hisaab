@@ -230,3 +230,148 @@ export function parseExpense(input, members, meId) {
   if (!amount) warnings.unshift('No amount found. Please enter it.');
   return { amount, description, paidBy, payerName: nameOf(paidBy), memberIds, daysAgo, warnings };
 }
+
+// ---------- khata ----------
+// "gave Ramesh 500 for petrol", "got 200 from Suresh", "Ramesh ko 500 diye", "Amit se 300 liye"
+const GIVES = new Set(['gave', 'give', 'gives', 'given', 'paid', 'pay', 'pays', 'lent', 'sent', 'transferred', 'returned', 'repaid',
+  'diye', 'diya', 'di', 'bheje', 'bheja', 'lautaye', 'lautaya']);
+const TAKES = new Set(['got', 'get', 'gets', 'took', 'taken', 'received', 'borrowed', 'liye', 'liya', 'li', 'mile', 'mila']);
+const HINDI = new Set(['diye', 'diya', 'di', 'bheje', 'bheja', 'lautaye', 'lautaya', 'liye', 'liya', 'li', 'mile', 'mila']);
+const OWES = new Set(['owe', 'owes', 'owed']);
+const THEY = new Set(['he', 'she', 'they']), THEM = new Set(['him', 'her', 'them']);
+// One word that is a person plus the word saying which way the money went.
+const JOINED = { usne: 'they ne', unhone: 'they ne', inhone: 'they ne', usko: 'they ko', unko: 'they ko', use: 'they ko', usse: 'they se', unse: 'they se' };
+const EXTRA = new Set(['ko', 'se', 'ne', 'maine', 'mujhe', 'mujhko', 'mujhse', 'from', 'back', 'wapas', 'vapas', 'de', 'le', 'hai', 'hain', 'he', 'she', 'they',
+  'him', 'her', 'them', 'khata', 'entry', 'note', 'kal', 'aaj', 'parso', 'cash', 'money', 'paise', 'ke', 'had', 'just', 'that', 'some', 'about']);
+const MAYBE_WORD = new Set(['cash', 'note', 'entry']); // these may also be the whole note
+
+// Finds which khata person is named. Words next to "to", "ko", "gave" and so on are the best guess.
+function findPerson(t, used, people) {
+  const isVerb = (w) => GIVES.has(w) || TAKES.has(w) || OWES.has(w);
+  const cue = (a, b) => ['to', 'from', 'by'].includes(t[a - 1]?.w) || ['ko', 'se', 'ne'].includes(t[b]?.w) || isVerb(t[a - 1]?.w) || isVerb(t[b]?.w);
+  const free = (i) => t[i] && !used[i] && !FILLER.has(t[i].w) && !EXTRA.has(t[i].w) && !isVerb(t[i].w) && !['yesterday', 'today'].includes(t[i].w);
+  let best = null;
+  for (let i = 0; i < t.length; i++) {
+    if (!free(i)) continue;
+    let hit = matchNameAt(t, i, people);
+    if (!hit) {
+      // "Sharma" for "Anil Sharma"
+      const ids = people.filter((p) => t[i].w.length >= 3 && p.name.toLowerCase().split(/\s+/).includes(t[i].w)).map((p) => p.id);
+      if (ids.length) hit = { ids, length: 1 };
+    }
+    if (!hit) continue;
+    const c = { ...hit, start: i, end: i + hit.length, cue: cue(i, i + hit.length) };
+    if (!best || (c.cue && !best.cue)) best = c;
+  }
+  // A name nobody in the khata has: "gave 500 to Suresh Patil"
+  let other = null;
+  for (let i = 0; i < t.length && !other; i++) {
+    if (!free(i) || (i && free(i - 1) && /^[A-Z]/.test(t[i - 1].raw))) continue;
+    let end = i + 1;
+    while (free(end) && /^[A-Z]/.test(t[end].raw) && /^[A-Z]/.test(t[i].raw) && end - i < 3) end++;
+    const strong = ['to', 'from', 'by'].includes(t[i - 1]?.w) || isVerb(t[i - 1]?.w) ? /^[A-Z]/.test(t[i].raw) : false;
+    const verbAfter = isVerb(t[end]?.w) && !HINDI.has(t[end].w) && i === 0;
+    if (strong || verbAfter || ['ko', 'ne', 'se'].includes(t[end]?.w)) other = { start: i, end, name: t.slice(i, end).map((x) => x.raw).join(' ') };
+  }
+  // "Ramesh Patil" must not silently become the "Ramesh Kumar" who is in the khata.
+  const longer = best && other && other.start <= best.start && other.end > best.end;
+  if (best && !longer && (best.cue || !other)) return best;
+  return other ? { ids: longer ? best.ids : [], ...other, longer } : best;
+}
+
+// gave is true (I gave), false (I got) or null when the words do not say. current is the
+// person whose page is open, if any.
+export function parseKhata(input, people, current = null) {
+  const text = String(input).slice(0, 300).replace(/\b(wapas|vapas|return|transfer) (kiye|kiya)\b/gi, 'lautaye');
+  const t = tokenize(text).flatMap((x) => (JOINED[x.w] ? JOINED[x.w].split(' ').map((w) => ({ raw: w, w })) : [x]));
+  const used = new Array(t.length).fill(false);
+  const warnings = [];
+  const amountAt = findAmount(t);
+  if (amountAt) used.fill(true, amountAt.start, amountAt.end);
+  const at = (i) => t[i]?.w;
+
+  let who = findPerson(t, used, people);
+  // "500 for petrol" may not be about the contact called Petrol Pump.
+  const reason = who && !who.name && !who.cue && at(who.start - 1) === 'for';
+  if (reason && current) who = null;
+  let personId = current, newName = '';
+  if (who) {
+    used.fill(true, who.start, who.end);
+    const said = t.slice(who.start, who.end).map((x) => x.raw).join(' ');
+    if (who.longer) {
+      personId = null; newName = said;
+      warnings.push(`${said} is not in your khata, but someone with a similar name is. Please choose the person.`);
+    } else if (who.ids.length > 1) {
+      personId = who.ids.includes(current) ? current : null;
+      if (!personId) warnings.push(`More than one person is called ${said}. Please choose the person.`);
+    } else if (who.ids.length) {
+      [personId] = who.ids;
+      if (reason) warnings.push(`Please check that this is for ${people.find((p) => p.id === personId).name}.`);
+      if (current && personId !== current) warnings.push(`This is for ${people.find((p) => p.id === personId).name}, not the person whose page is open.`);
+    } else {
+      personId = null; newName = said;
+      warnings.push(`${said} is not in your khata yet. Saving will add them, or you can choose someone else.`);
+    }
+  } else if (!current) warnings.push('No name found. Please choose the person.');
+
+  // Where the other person is mentioned, by name or as he, she, them...
+  const they = who || (() => {
+    const i = t.findIndex((x, k) => !used[k] && (THEY.has(x.w) || THEM.has(x.w)));
+    return i < 0 ? null : { start: i, end: i + 1, object: THEM.has(t[i].w) };
+  })();
+
+  const verbs = [];
+  t.forEach((x, i) => {
+    if (used[i] || !(GIVES.has(x.w) || TAKES.has(x.w))) return;
+    if (['ke', 'to', 'for', 'was', 'were'].includes(at(i - 1))) return; // "petrol ke liye", "to pay the bill"
+    verbs.push(i);
+  });
+  const verb = verbs[0], gives = GIVES.has(at(verb)), before = they && at(they.start - 1), after = they && at(they.end);
+  const theyAreSubject = they && !they.object && verb !== undefined && they.end <= verb && !t.slice(they.end, verb).some((x) => x.w === 'i' || x.w === 'maine');
+  const near = (word, me) => t.some((x, i) => x.w === word && at(i + 1) === me);
+  const has = (...words) => t.some((x) => words.includes(x.w));
+
+  let gave = null;
+  const owe = t.findIndex((x) => OWES.has(x.w));
+  if (owe >= 0) gave = they ? they.start < owe : null;
+  else if (has('dene', 'dena')) gave = after === 'ko' ? false : null; // still to be given
+  else if (has('lene', 'lena')) gave = after === 'se' ? true : null;
+  else if (near('to', 'me') || (verb !== undefined && gives && !HINDI.has(at(verb)) && at(verb + 1) === 'me')) gave = false;
+  else if (near('from', 'me') || has('mujhse')) gave = true;
+  else if (before === 'to' || after === 'ko') gave = true;
+  else if (before === 'from' || after === 'se') gave = false;
+  else if (before === 'by' || after === 'ne') gave = verb === undefined ? null : !gives;
+  else if (has('mujhe', 'mujhko')) gave = false;
+  else if (verb !== undefined) {
+    const unclear = (HINDI.has(at(verb)) && they) || (at(verb) === 'returned' && !they && !has('i'));
+    gave = unclear ? null : theyAreSubject ? !gives : gives;
+  }
+  // "gave 500 and got 200 back" is two entries, so do not guess.
+  if (owe < 0 && verbs.some((i) => GIVES.has(at(i)) !== gives)) {
+    gave = null;
+    warnings.push('This sounds like more than one entry. Please add them one at a time.');
+  } else if (gave === null) warnings.push('Please choose whether you gave or got this money.');
+
+  let daysAgo = 0;
+  t.forEach((x) => {
+    if (x.w === 'yesterday' || x.w === 'kal') daysAgo = 1;
+    if (x.w === 'parso') daysAgo = 2;
+  });
+  t.forEach((x, i) => {
+    if (['yesterday', 'today', 'kal', 'aaj', 'parso'].includes(x.w) || verbs.includes(i) || OWES.has(x.w)
+      || ['dene', 'dena', 'lene', 'lena'].includes(x.w)) used[i] = true;
+  });
+  const pieces = [[]];
+  t.forEach((x, i) => { if (used[i]) pieces.push([]); else pieces.at(-1).push(x); });
+  const dull = (x) => (FILLER.has(x.w) || EXTRA.has(x.w)) && !MAYBE_WORD.has(x.w);
+  const note = pieces.flatMap((p) => {
+    let a = 0, b = p.length;
+    while (a < b && dull(p[a])) a++;
+    while (b > a && dull(p[b - 1])) b--;
+    return p.slice(a, b).map((x) => x.raw);
+  }).join(' ').replace(/^./, (c) => c.toUpperCase()).slice(0, 100);
+
+  const amount = amountAt?.paise || null;
+  if (!amount) warnings.unshift('No amount found. Please enter it.');
+  return { amount, personId, newName, similar: !!who?.longer, gave, note, daysAgo, warnings };
+}
