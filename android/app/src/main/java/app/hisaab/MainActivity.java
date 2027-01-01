@@ -211,7 +211,10 @@ public class MainActivity extends Activity {
         speech.startListening(new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
-                .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true));
+                .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                // A request to sit through pauses. Some phones ignore it, so the web page also restarts us.
+                .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 5000L)
+                .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 5000L));
     }
 
     private static String describe(int code) {

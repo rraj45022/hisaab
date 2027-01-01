@@ -468,34 +468,48 @@ function activityTab() {
 }
 
 // ---------- adding by voice ----------
+// Does this sound like a whole sentence, or is the person still thinking?
+function soundsFinished(words) {
+  if (/\b(for|with|and|or|paid|split|by|between|among|except|without|to|of|the|a|rupees|rs|hundred and)$/i.test(words)) return false;
+  const draft = parseExpense(words, activeMembers(), state.group.me);
+  return !!(draft.amount && draft.description);
+}
 function voiceSheet() {
-  let stop = () => {};
+  let session = null;
   const said = h('div', { class: 'said idle', 'aria-live': 'polite' }, '');
-  const mic = h('button', { type: 'button', class: 'mic', 'aria-label': 'Start listening' }, micIcon());
+  const mic = h('button', { type: 'button', class: 'mic' }, micIcon());
+  const done = h('button', { type: 'button', class: 'btn main wide', onclick: () => session?.done() }, 'Done');
+  const tip = h('p', { class: 'hint' });
   const input = h('input', { type: 'text', 'aria-label': 'Type an expense', placeholder: '358 split for Zomato order', maxlength: 200, autocomplete: 'off' });
+  const typing = h('form', { onsubmit: (e) => { e.preventDefault(); if (input.value.trim()) use(input.value.trim()); } }, input, h('button', { class: 'btn', type: 'submit' }, 'Use'));
   const show = (message, idle) => { said.textContent = message; said.classList.toggle('idle', idle); };
   const use = (words) => {
     const draft = parseExpense(words, activeMembers(), state.group.me);
     s.dismiss();
     expenseSheet(null, draft, words);
   };
+  const setListening = (on) => {
+    mic.classList.toggle('on', on);
+    mic.setAttribute('aria-label', on ? 'Done speaking' : 'Start listening');
+    done.hidden = true;
+    typing.hidden = on;
+    tip.textContent = on ? 'Take your time. Pauses are fine.' : `Try “Amit paid 1200 for dinner with Priya”.${isApple ? ' You can also tap the box and use the mic on your keyboard.' : ''}`;
+  };
   const begin = () => {
-    if (mic.classList.contains('on')) return;
-    mic.classList.add('on');
     show('Listening…', true);
-    stop = listen({
-      partial: (words) => show(words, false),
-      final: (words) => { mic.classList.remove('on'); use(words); },
-      error: (message) => { mic.classList.remove('on'); show(message, true); },
+    setListening(true);
+    session = listen({
+      words: (words) => { show(words, false); done.hidden = false; },
+      final: use,
+      error: (message) => { setListening(false); show(message, true); },
+      finished: soundsFinished,
     });
   };
-  mic.addEventListener('click', begin);
-  const s = openSheet('Say an expense', h('div', { class: 'voice' }, said, mic,
-    h('p', { class: 'hint' }, 'Try “Amit paid 1200 for dinner with Priya”', isApple && [h('br'), 'You can also tap the box and use the mic on your keyboard.']),
-    h('form', { onsubmit: (e) => { e.preventDefault(); if (input.value.trim()) use(input.value.trim()); } }, input, h('button', { class: 'btn', type: 'submit' }, 'Use'))));
-  s.addEventListener('close', () => stop());
+  mic.addEventListener('click', () => (mic.classList.contains('on') ? session.done() : begin()));
+  const s = openSheet('Say an expense', h('div', { class: 'voice' }, said, mic, tip, done, typing));
+  s.addEventListener('close', () => session?.cancel());
   if (voiceSupported) begin();
-  else show('This browser cannot listen. Type it below, or use Chrome or the Android app.', true);
+  else { setListening(false); show('This browser cannot listen. Type it below, or use Chrome or the Android app.', true); }
 }
 
 // ---------- adding and editing ----------
@@ -555,6 +569,7 @@ function expenseSheet(existing, draft, heard) {
 
   const s = openSheet(existing ? 'Edit expense' : 'New expense',
     heard && h('p', { class: 'heard' }, h('span', { class: 'muted' }, 'Heard: '), `“${heard}”`),
+    heard && h('button', { class: 'link', type: 'button', onclick: () => { s.dismiss(); voiceSheet(); } }, 'Not right? Say it again'),
     draft?.warnings.length ? h('ul', { class: 'warn', role: 'alert' }, draft.warnings.map((w) => h('li', {}, w))) : null,
     form({
       fields: [

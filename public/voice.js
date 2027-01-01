@@ -13,49 +13,89 @@ const MESSAGES = {
 };
 const BROWSER_ERRORS = { 'not-allowed': 'denied', 'service-not-allowed': 'denied', 'audio-capture': 'denied', network: 'network', 'no-speech': 'silent' };
 
-// on: { partial(text), final(text), error(message) }. Returns a function that cancels.
+// Speech engines stop at the first short pause. So one engine run is only a piece of what
+// is being said: pieces are joined, and the engine is restarted until the person is done.
+const NO_WORDS = 12_000, FINISHED = 3000, UNFINISHED = 6000, LONGEST = 60_000, RESTART = 150;
+
+function nativeEngine() {
+  return {
+    start({ words, ended, failed }) {
+      window.hisaabSpeech = (type, value) => {
+        if (type === 'partial') words(value);
+        else if (type === 'final') ended(value);
+        else failed(value);
+      };
+      native.startSpeech();
+    },
+    stop() { window.hisaabSpeech = () => {}; native.stopSpeech(); },
+  };
+}
+function browserEngine() {
+  let r;
+  return {
+    start({ words, ended, failed }) {
+      r = new Browser();
+      r.lang = 'en-IN';
+      r.interimResults = true;
+      // Chrome on Android repeats earlier words in this mode, so it relies on restarts instead.
+      r.continuous = !/Android/.test(navigator.userAgent);
+      let text = '', code = null;
+      r.onresult = (e) => { text = [...e.results].map((x) => x[0].transcript.trim()).join(' ').trim(); words(text); };
+      r.onerror = (e) => { code = BROWSER_ERRORS[e.error] || 'silent'; };
+      r.onend = () => (code && !text ? failed(code) : ended(text));
+      r.start();
+    },
+    stop() { r?.abort(); },
+  };
+}
+
+// on: { words(text), final(text), error(message), finished(text) }.
+// finished says whether the text sounds like a whole sentence; if not, we wait longer.
+// Returns { done, cancel }: use what was heard so far, or throw it away.
 export function listen(on) {
-  let live = true, timer, cancel = () => {};
-  const finish = () => { live = false; clearTimeout(timer); };
-  const end = (fn, value) => { if (live) { finish(); fn(value); } };
-  const error = (code) => end(on.error, MESSAGES[code] || MESSAGES.silent);
-  // Some engines never answer at all. Do not leave the person waiting.
+  const engine = native ? nativeEngine() : Browser ? browserEngine() : null;
+  let live = true, before = '', now = '', answered = false, run = 0, quiet, restart;
+  const heard = () => `${before} ${now}`.trim();
+  const close = () => {
+    live = false;
+    [quiet, restart, limit].forEach(clearTimeout);
+    engine?.stop();
+  };
+  const fail = (code) => { if (live) { close(); on.error(MESSAGES[code] || MESSAGES.silent); } };
+  const done = () => { if (live) { const text = heard(); close(); text ? on.final(text) : on.error(MESSAGES.silent); } };
   const wait = () => {
-    clearTimeout(timer);
-    timer = setTimeout(() => { if (live) { error('stuck'); cancel(); } }, 12_000);
-  };
-  const partial = (text) => { if (live) { wait(); on.partial(text); } };
-  const stop = () => { finish(); cancel(); };
-
-  if (native) {
-    window.hisaabSpeech = (type, value) => {
-      if (!live) return;
-      if (type === 'partial') partial(value);
-      else if (type === 'final') value ? end(on.final, value) : error('silent');
-      else error(value);
-    };
-    cancel = () => native.stopSpeech();
-    wait();
-    native.startSpeech();
-    return stop;
-  }
-  if (!Browser) { error('unavailable'); return stop; }
-
-  const r = new Browser();
-  r.lang = 'en-IN';
-  r.interimResults = true;
-  let heard = '', quiet;
-  r.onresult = (e) => {
-    heard = [...e.results].map((x) => x[0].transcript).join(' ').trim();
-    partial(heard);
-    // Safari may keep listening after the person stops talking.
     clearTimeout(quiet);
-    if (heard) quiet = setTimeout(() => { if (live) { end(on.final, heard); r.abort(); } }, 3000);
+    quiet = heard()
+      ? setTimeout(done, on.finished(heard()) ? FINISHED : UNFINISHED)
+      : setTimeout(() => fail(answered ? 'silent' : 'stuck'), NO_WORDS);
   };
-  r.onerror = (e) => { if (e.error !== 'aborted') error(BROWSER_ERRORS[e.error] || 'silent'); };
-  r.onend = () => (heard ? end(on.final, heard) : error('silent'));
-  cancel = () => r.abort();
+  const limit = setTimeout(done, LONGEST);
+
+  const begin = () => {
+    const mine = ++run;
+    const current = (fn) => (value) => { if (live && mine === run) { answered = true; fn(value); } };
+    const update = (text) => {
+      const old = heard();
+      now = text || now;
+      if (heard() !== old) { on.words(heard()); wait(); }
+    };
+    const next = () => {
+      run++;
+      before = heard();
+      now = '';
+      restart = setTimeout(begin, RESTART);
+    };
+    try {
+      engine.start({
+        words: current(update),
+        ended: current((text) => { update(text); next(); }),
+        // With words already heard, a late error must not lose them: the quiet timer will use them.
+        failed: current((code) => { if (code === 'silent') next(); else if (!heard()) fail(code); }),
+      });
+    } catch { if (!heard()) fail('unavailable'); }
+  };
+  if (!engine) { queueMicrotask(() => fail('unavailable')); return { done, cancel: close }; }
   wait();
-  try { r.start(); } catch { error('unavailable'); }
-  return stop;
+  begin();
+  return { done, cancel: () => { if (live) close(); } };
 }

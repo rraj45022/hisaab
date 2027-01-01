@@ -125,6 +125,7 @@ dialog::backdrop { background: rgb(20 8 13 / .55); }
 @keyframes pulse { from { box-shadow: 0 0 0 0 var(--accent); } to { box-shadow: 0 0 0 24px transparent; } }
 @media (prefers-reduced-motion: reduce) { .mic.on { animation: none; box-shadow: 0 0 0 6px var(--accent); } }
 .voice .hint { margin-top: 26px; }
+.voice > .btn { margin-top: 18px; }
 .voice form { display: flex; gap: 10px; margin-top: 22px; text-align: left; }
 .voice form input { margin: 0; }
 .voice form .btn { flex: none; }
