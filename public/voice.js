@@ -44,10 +44,13 @@ export function listen(on) {
   const r = new Browser();
   r.lang = 'en-IN';
   r.interimResults = true;
-  let heard = '';
+  let heard = '', quiet;
   r.onresult = (e) => {
     heard = [...e.results].map((x) => x[0].transcript).join(' ').trim();
     partial(heard);
+    // Safari may keep listening after the person stops talking.
+    clearTimeout(quiet);
+    if (heard) quiet = setTimeout(() => { if (live) { end(on.final, heard); r.abort(); } }, 3000);
   };
   r.onerror = (e) => { if (e.error !== 'aborted') error(BROWSER_ERRORS[e.error] || 'silent'); };
   r.onend = () => (heard ? end(on.final, heard) : error('silent'));

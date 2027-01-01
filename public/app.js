@@ -78,11 +78,23 @@ const button = (label, onclick, cls = 'btn') => {
   return b;
 };
 
-// Offered in browsers only: pointless inside the app itself, and iPhones cannot install it.
-const canInstall = !window.HisaabAndroid && !/iPhone|iPad|iPod/.test(navigator.userAgent);
-const downloadApp = () => canInstall && h('div', { class: 'get-app' },
-  h('a', { class: 'btn', href: '/hisaab.apk', download: 'Hisaab.apk' }, 'Download the Android app'),
-  h('p', { class: 'hint' }, 'If your phone blocks it, allow installs from your browser, then log in with the same account.'));
+// iPads call themselves Macs, but no Mac has a touch screen.
+const isApple = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+const installed = window.HisaabAndroid || navigator.standalone || matchMedia('(display-mode: standalone)').matches;
+// Offered in browsers only: pointless once the app is installed.
+const downloadApp = () => !installed && h('div', { class: 'get-app' }, isApple
+  ? h('button', { class: 'btn wide', type: 'button', onclick: iphoneSheet }, 'Get the iPhone app')
+  : [h('a', { class: 'btn', href: '/hisaab.apk', download: 'Hisaab.apk' }, 'Download the Android app'),
+    h('p', { class: 'hint' }, 'If your phone blocks it, allow installs from your browser, then log in with the same account.')]);
+function iphoneSheet() {
+  openSheet('Add Hisaab to your iPhone',
+    h('ol', { class: 'steps' },
+      h('li', {}, 'Open this page in Safari.'),
+      h('li', {}, 'Tap the Share button, the square with an arrow pointing up. If you do not see it, tap ••• first.'),
+      h('li', {}, 'Scroll down and tap “Add to Home Screen”, then “Add”.'),
+      h('li', {}, 'Open Hisaab from your Home Screen and log in once.')),
+    h('p', { class: 'hint' }, 'New here? Create your account from your invite link first. Later invite links go in “Join with link”.'));
+}
 
 function openSheet(title, ...content) {
   const dialog = h('dialog', { 'aria-label': title });
@@ -479,7 +491,7 @@ function voiceSheet() {
   };
   mic.addEventListener('click', begin);
   const s = openSheet('Say an expense', h('div', { class: 'voice' }, said, mic,
-    h('p', { class: 'hint' }, 'Try “Amit paid 1200 for dinner with Priya”'),
+    h('p', { class: 'hint' }, 'Try “Amit paid 1200 for dinner with Priya”', isApple && [h('br'), 'You can also tap the box and use the mic on your keyboard.']),
     h('form', { onsubmit: (e) => { e.preventDefault(); if (input.value.trim()) use(input.value.trim()); } }, input, h('button', { class: 'btn', type: 'submit' }, 'Use'))));
   s.addEventListener('close', () => stop());
   if (voiceSupported) begin();

@@ -48,6 +48,12 @@ button { cursor: pointer; border: 0; background: none; }
 .link { color: var(--accent); font-weight: 600; min-height: 44px; padding: 8px 0; text-align: left; }
 .get-app { margin-top: 36px; text-align: center; }
 .get-app a { display: flex; align-items: center; justify-content: center; text-decoration: none; }
+.steps { margin-top: 14px; padding-left: 24px; }
+.steps li { padding: 6px 0 6px 4px; }
+.steps li::marker { font-weight: 650; color: var(--accent); }
+/* Safari sizes date boxes by its own rules and lets them overflow. */
+input[type=date] { -webkit-appearance: none; appearance: none; min-width: 0; }
+input::-webkit-date-and-time-value { text-align: left; }
 .row-btns { display: flex; gap: 10px; margin-top: 20px; }
 .row-btns > * { flex: 1; }
 

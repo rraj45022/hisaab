@@ -74,6 +74,11 @@ own build if you host a copy, then run `npm run deploy`.
 `android/keystore/` holds the signing key (`hisaab.jks` and `signing.properties`). It is deliberately not in this
 repository; without it the build produces an unsigned APK. Back it up and keep it private: phones only accept updates signed with the same key.
 
+## iPhone
+
+There is nothing to build. Open the site in Safari, tap **Share**, then **Add to Home Screen**. If Safari's own speech
+service is unavailable, the mic on the iPhone keyboard works in the same box.
+
 ## Develop
 
 Copy `.dev.vars.example` to `.dev.vars`, run `npm run dev`, then open `http://localhost:8787/#setup=local-setup`.
