@@ -75,23 +75,29 @@ async function startSession(env, userId) {
   ]);
   return cookie(token, SESSION_DAYS * 86_400);
 }
-async function currentUser(env, req) {
-  const token = readCookie(req);
-  if (!token) return null;
-  return env.DB.prepare(
-    `SELECT u.id, u.name, u.identifier FROM sessions s JOIN users u ON u.id = s.user_id
-     WHERE s.token_hash = ? AND s.expires_at > ?`,
-  ).bind(await sha256(token), Date.now()).first();
-}
+const findUser = (env, tokenHash) => env.DB.prepare(
+  `SELECT u.id, u.name, u.identifier FROM sessions s JOIN users u ON u.id = s.user_id
+   WHERE s.token_hash = ? AND s.expires_at > ?`,
+).bind(tokenHash, Date.now());
 
 // ---------- groups ----------
-// Every group request passes through here: no active membership, no access.
-async function membership(env, user, groupId) {
-  const me = await env.DB.prepare(
-    `SELECT m.id, m.name, m.is_admin, g.name AS group_name FROM members m JOIN groups g ON g.id = m.group_id
-     WHERE m.group_id = ? AND m.user_id = ? AND m.active = 1`,
-  ).bind(groupId, user.id).first();
-  return me || fail(404, 'Group not found');
+const findMembership = (env, tokenHash, groupId) => env.DB.prepare(
+  `SELECT m.id, m.name, m.is_admin, g.name AS group_name
+   FROM sessions s JOIN members m ON m.user_id = s.user_id JOIN groups g ON g.id = m.group_id
+   WHERE s.token_hash = ? AND s.expires_at > ? AND m.group_id = ? AND m.active = 1`,
+).bind(tokenHash, Date.now(), groupId);
+
+// Checks who is asking and, for group routes, that they are an active member.
+// Each trip to the database takes time, so the checks and whatever the route needs to
+// read travel together. Nothing read is used unless both checks pass.
+async function authorize(env, req, groupId, reads = []) {
+  const token = readCookie(req);
+  if (!token) fail(401, 'Please log in');
+  const hash = await sha256(token);
+  const results = await env.DB.batch([findUser(env, hash), ...(groupId ? [findMembership(env, hash, groupId)] : []), ...reads]);
+  const user = results.shift().results[0] || fail(401, 'Please log in');
+  const me = groupId ? results.shift().results[0] || fail(404, 'Group not found') : null;
+  return { user, me, data: results.map((r) => r.results) };
 }
 const requireAdmin = (me) => me.is_admin || fail(403, 'Only a group admin can do this');
 const log = (env, groupId, me, message) =>
@@ -99,11 +105,52 @@ const log = (env, groupId, me, message) =>
     .bind(groupId, me.name, message, Date.now());
 const rupees = (paise) => `₹${(paise / 100).toLocaleString('en-IN', { minimumFractionDigits: paise % 100 ? 2 : 0 })}`;
 
+// One member's balance, reading only that group's entries.
 const NET_SQL = `
   SELECT
-    COALESCE((SELECT SUM(amount) FROM expenses WHERE paid_by = m.id AND deleted_at IS NULL), 0) -
-    COALESCE((SELECT SUM(s.amount) FROM shares s JOIN expenses e ON e.id = s.expense_id
-              WHERE s.member_id = m.id AND e.deleted_at IS NULL), 0)`;
+    COALESCE((SELECT SUM(amount) FROM expenses WHERE group_id = m.group_id AND paid_by = m.id AND deleted_at IS NULL), 0) -
+    COALESCE((SELECT SUM(s.amount) FROM expenses e CROSS JOIN shares s ON s.expense_id = e.id AND s.member_id = m.id
+              WHERE e.group_id = m.group_id AND e.deleted_at IS NULL), 0)`;
+
+// Everything on a group's screen. Every change adds an activity row, so the newest
+// activity id doubles as the version of the whole group.
+const groupReads = (env, g) => [
+  env.DB.prepare(
+    `SELECT id, name, is_admin AS isAdmin, active, user_id IS NOT NULL AS joined
+     FROM members WHERE group_id = ? ORDER BY name COLLATE NOCASE`,
+  ).bind(g),
+  env.DB.prepare(
+    `SELECT id, kind, description, amount, paid_by AS paidBy, created_by AS createdBy, date
+     FROM expenses WHERE group_id = ? AND deleted_at IS NULL ORDER BY date DESC, created_at DESC`,
+  ).bind(g),
+  env.DB.prepare(
+    `SELECT s.expense_id AS e, s.member_id AS m, s.amount AS a FROM expenses x CROSS JOIN shares s ON s.expense_id = x.id
+     WHERE x.group_id = ? AND x.deleted_at IS NULL`,
+  ).bind(g),
+  env.DB.prepare(
+    'SELECT id, actor, text, created_at AS at FROM activity WHERE group_id = ? ORDER BY id DESC LIMIT 100',
+  ).bind(g),
+];
+function groupView(groupId, me, [members, expenses, shares, activity]) {
+  const net = new Map(members.map((m) => [m.id, 0]));
+  const byExpense = new Map(expenses.map((e) => [e.id, { ...e, shares: [] }]));
+  for (const e of expenses) net.set(e.paidBy, net.get(e.paidBy) + e.amount);
+  for (const s of shares) {
+    net.set(s.m, net.get(s.m) - s.a);
+    byExpense.get(s.e).shares.push({ memberId: s.m, amount: s.a });
+  }
+  return {
+    id: groupId, name: me.group_name, me: me.id, isAdmin: !!me.is_admin, version: activity[0]?.id || 0,
+    members: members.map((m) => ({ ...m, isAdmin: !!m.isAdmin, active: !!m.active, joined: !!m.joined, net: net.get(m.id) })),
+    expenses: [...byExpense.values()],
+    activity: activity.map(({ actor, text: words, at }) => ({ actor, text: words, at })),
+  };
+}
+// Saves changes and reads the result back in the same trip.
+async function writeAndView(env, groupId, me, writes) {
+  const results = await env.DB.batch([...writes, ...groupReads(env, groupId)]);
+  return groupView(groupId, me, results.slice(writes.length).map((r) => r.results));
+}
 
 async function newInvite(env, memberId) {
   const token = randomHex(32);
@@ -132,7 +179,7 @@ const claimInvite = (env, invite, tokenHash, userId, name) => [
   log(env, invite.group_id, { name }, 'joined the group'),
 ];
 
-async function readExpense(env, groupId, body) {
+function readExpense(members, body) {
   const kind = body.kind === 'settlement' ? 'settlement' : 'expense';
   const description = kind === 'settlement' ? 'Payment' : text(body.description, 'Description', 100);
   const { amount, paidBy, shares, date } = body;
@@ -141,10 +188,9 @@ async function readExpense(env, groupId, body) {
   if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(date))) fail(400, 'Enter a valid date');
   if (!Array.isArray(shares) || !shares.length || shares.length > 100) fail(400, 'Choose who is sharing this');
 
-  const { results } = await env.DB.prepare('SELECT id, name, active FROM members WHERE group_id = ?').bind(groupId).all();
   // People who left can stay in old entries but cannot be added to new ones.
-  if (body.isNew) for (const m of results) if (!m.active && (m.id === paidBy || shares.some((s) => s?.memberId === m.id))) fail(400, `${m.name} is no longer in this group`);
-  const names = new Map(results.map((m) => [m.id, m.name]));
+  if (body.isNew) for (const m of members) if (!m.active && (m.id === paidBy || shares.some((s) => s?.memberId === m.id))) fail(400, `${m.name} is no longer in this group`);
+  const names = new Map(members.map((m) => [m.id, m.name]));
   if (!names.has(paidBy)) fail(400, 'Choose who paid');
   let sum = 0;
   const seen = new Set();
@@ -164,11 +210,9 @@ const describe = (e) => e.kind === 'settlement'
 const insertShares = (env, id, shares) => shares.map((s) =>
   env.DB.prepare('INSERT INTO shares (expense_id, member_id, amount) VALUES (?, ?, ?)').bind(id, s.memberId, s.amount));
 
-async function editableExpense(env, groupId, me, id) {
-  const row = await env.DB.prepare(
-    'SELECT * FROM expenses WHERE id = ? AND group_id = ? AND deleted_at IS NULL',
-  ).bind(id, groupId).first();
-  if (!row) fail(404, 'This entry no longer exists');
+const findExpense = (env, id) => env.DB.prepare('SELECT * FROM expenses WHERE id = ?').bind(id);
+function checkEditable(row, groupId, me) {
+  if (!row || row.group_id !== groupId || row.deleted_at) fail(404, 'This entry no longer exists');
   if (row.created_by !== me.id && row.paid_by !== me.id && !me.is_admin) {
     fail(403, 'Only the person who added it, the payer or an admin can change this');
   }
@@ -301,37 +345,14 @@ const routes = {
     return { id: invite.group_id };
   },
 
-  async 'GET /groups/:g'({ env, user, p }) {
-    const me = await membership(env, user, p.g);
-    const [members, expenses, shares, activity] = await env.DB.batch([
-      env.DB.prepare(
-        `SELECT m.id, m.name, m.is_admin AS isAdmin, m.active, m.user_id IS NOT NULL AS joined, (${NET_SQL}) AS net
-         FROM members m WHERE m.group_id = ? ORDER BY m.name COLLATE NOCASE`,
-      ).bind(p.g),
-      env.DB.prepare(
-        `SELECT id, kind, description, amount, paid_by AS paidBy, created_by AS createdBy, date
-         FROM expenses WHERE group_id = ? AND deleted_at IS NULL ORDER BY date DESC, created_at DESC`,
-      ).bind(p.g),
-      env.DB.prepare(
-        `SELECT s.expense_id AS e, s.member_id AS m, s.amount AS a FROM shares s JOIN expenses x ON x.id = s.expense_id
-         WHERE x.group_id = ? AND x.deleted_at IS NULL`,
-      ).bind(p.g),
-      env.DB.prepare(
-        'SELECT actor, text, created_at AS at FROM activity WHERE group_id = ? ORDER BY id DESC LIMIT 100',
-      ).bind(p.g),
-    ]);
-    const byExpense = {};
-    for (const s of shares.results) (byExpense[s.e] ||= []).push({ memberId: s.m, amount: s.a });
-    return {
-      id: p.g, name: me.group_name, me: me.id, isAdmin: !!me.is_admin,
-      members: members.results.map((m) => ({ ...m, isAdmin: !!m.isAdmin, active: !!m.active, joined: !!m.joined })),
-      expenses: expenses.results.map((e) => ({ ...e, shares: byExpense[e.id] || [] })),
-      activity: activity.results,
-    };
+  // With ?since=<version> this answers "same" cheaply when nothing has changed.
+  async 'GET /groups/:g'({ env, me, p, data, since }) {
+    if (since === null) return groupView(p.g, me, data);
+    if (data[0][0].version === since) return { same: true };
+    return writeAndView(env, p.g, me, []);
   },
 
-  async 'POST /groups/:g/members'({ env, user, p, body }) {
-    const me = await membership(env, user, p.g);
+  async 'POST /groups/:g/members'({ env, me, p, body }) {
     const name = text(body.name, 'Name', 40);
     const { results } = await env.DB.prepare('SELECT name FROM members WHERE group_id = ? AND active = 1').bind(p.g).all();
     if (results.length >= 50) fail(400, 'A group can have up to 50 people');
@@ -344,8 +365,7 @@ const routes = {
     return { id, token: await newInvite(env, id) };
   },
 
-  async 'POST /groups/:g/members/:m/invite'({ env, user, p }) {
-    await membership(env, user, p.g);
+  async 'POST /groups/:g/members/:m/invite'({ env, me, p }) {
     const m = await env.DB.prepare('SELECT id FROM members WHERE id = ? AND group_id = ? AND user_id IS NULL AND active = 1')
       .bind(p.m, p.g).first();
     if (!m) fail(404, 'This person has already joined');
@@ -353,8 +373,7 @@ const routes = {
   },
 
   // Removing keeps the person's past entries; they simply lose access.
-  async 'POST /groups/:g/members/:m/active'({ env, user, p, body }) {
-    const me = await membership(env, user, p.g);
+  async 'POST /groups/:g/members/:m/active'({ env, me, p, body }) {
     if (p.m !== me.id || body.active) requireAdmin(me);
     const m = await env.DB.prepare(`SELECT m.id, m.name, m.is_admin, (${NET_SQL}) AS net FROM members m WHERE m.id = ? AND m.group_id = ?`)
       .bind(p.m, p.g).first();
@@ -375,8 +394,7 @@ const routes = {
     return {};
   },
 
-  async 'POST /groups/:g/members/:m/admin'({ env, user, p }) {
-    const me = await membership(env, user, p.g);
+  async 'POST /groups/:g/members/:m/admin'({ env, me, p }) {
     requireAdmin(me);
     const m = await env.DB.prepare('SELECT id, name FROM members WHERE id = ? AND group_id = ? AND user_id IS NOT NULL AND active = 1').bind(p.m, p.g).first();
     if (!m) fail(404, 'They need to join first');
@@ -388,47 +406,50 @@ const routes = {
   },
 
   // The app chooses the id, so retrying after a dropped connection cannot add it twice.
-  async 'PUT /groups/:g/expenses/:e'({ env, user, p, body }) {
-    const me = await membership(env, user, p.g);
+  async 'PUT /groups/:g/expenses/:e'({ env, me, p, body, data: [members, [existing]] }) {
     if (!UUID.test(p.e)) fail(400, 'Invalid entry');
-    const e = await readExpense(env, p.g, body);
-    const existing = await env.DB.prepare('SELECT id FROM expenses WHERE id = ?').bind(p.e).first();
+    const e = readExpense(members, body);
+    let writes = [];
     if (existing) {
-      if (body.isNew) {
-        await editableExpense(env, p.g, me, p.e); // a retry of our own entry, already saved
-        return { id: p.e };
-      }
-      await editableExpense(env, p.g, me, p.e);
-      await env.DB.batch([
+      checkEditable(existing, p.g, me);
+      // A new entry that is already here is a retry of our own request: nothing to write.
+      if (!body.isNew) writes = [
         env.DB.prepare('UPDATE expenses SET kind = ?, description = ?, amount = ?, paid_by = ?, date = ? WHERE id = ?')
           .bind(e.kind, e.description, e.amount, e.paidBy, e.date, p.e),
         env.DB.prepare('DELETE FROM shares WHERE expense_id = ?').bind(p.e),
         ...insertShares(env, p.e, e.shares),
         log(env, p.g, me, `edited ${describe(e)}`),
-      ]);
+      ];
     } else {
       if (!body.isNew) fail(404, 'This entry no longer exists');
-      await env.DB.batch([
+      writes = [
         env.DB.prepare(
           `INSERT INTO expenses (id, group_id, kind, description, amount, paid_by, created_by, date, created_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         ).bind(p.e, p.g, e.kind, e.description, e.amount, e.paidBy, me.id, e.date, Date.now()),
         ...insertShares(env, p.e, e.shares),
         log(env, p.g, me, `added ${describe(e)}`),
-      ]);
+      ];
     }
-    return { id: p.e };
+    return { group: await writeAndView(env, p.g, me, writes) };
   },
 
-  async 'DELETE /groups/:g/expenses/:e'({ env, user, p }) {
-    const me = await membership(env, user, p.g);
-    const row = await editableExpense(env, p.g, me, p.e);
-    await env.DB.batch([
+  async 'DELETE /groups/:g/expenses/:e'({ env, me, p, data: [[row]] }) {
+    checkEditable(row, p.g, me);
+    return { group: await writeAndView(env, p.g, me, [
       env.DB.prepare('UPDATE expenses SET deleted_at = ? WHERE id = ?').bind(Date.now(), p.e),
       log(env, p.g, me, `deleted “${row.description}” (${rupees(row.amount)})`),
-    ]);
-    return {};
+    ]) };
   },
+};
+
+// What a route needs to read, fetched together with the permission checks.
+const routeReads = {
+  'GET /groups/:g': (env, p, since) => (since === null ? groupReads(env, p.g)
+    : [env.DB.prepare('SELECT COALESCE(MAX(id), 0) AS version FROM activity WHERE group_id = ?').bind(p.g)]),
+  'PUT /groups/:g/expenses/:e': (env, p) => [
+    env.DB.prepare('SELECT id, name, active FROM members WHERE group_id = ?').bind(p.g), findExpense(env, p.e)],
+  'DELETE /groups/:g/expenses/:e': (env, p) => [findExpense(env, p.e)],
 };
 
 function matchRoute(method, path) {
@@ -438,7 +459,7 @@ function matchRoute(method, path) {
     const want = route.split('/');
     if (m !== method || want.length !== parts.length) continue;
     const p = {};
-    if (want.every((w, i) => (w[0] === ':' ? (p[w.slice(1)] = parts[i]) : w === parts[i]))) return { handler, p };
+    if (want.every((w, i) => (w[0] === ':' ? (p[w.slice(1)] = parts[i]) : w === parts[i]))) return { handler, p, reads: routeReads[pattern] };
   }
   return null;
 }
@@ -468,10 +489,11 @@ async function handle(req, env) {
   if (open) {
     result = await open({ env, req, body });
   } else {
-    const user = await currentUser(env, req);
-    if (!user) fail(401, 'Please log in');
-    const match = matchRoute(req.method, path) || fail(404, 'Not found');
-    result = await match.handler({ env, req, body, user, p: match.p });
+    const match = matchRoute(req.method, path);
+    const since = /^\d+$/.test(url.searchParams.get('since') || '') ? Number(url.searchParams.get('since')) : null;
+    const { user, me, data } = await authorize(env, req, match?.p.g, match?.reads?.(env, match.p, since));
+    if (!match) fail(404, 'Not found');
+    result = await match.handler({ env, req, body, user, me, data, since, p: match.p });
   }
   return result.setCookie ? json(200, result.data, result.setCookie) : json(200, result);
 }

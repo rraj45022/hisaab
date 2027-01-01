@@ -366,8 +366,7 @@ function detailSheet(e) {
         button('Delete', () => {
           s.dismiss();
           confirmSheet('Delete this entry?', 'Everyone’s balances will be updated. The deletion shows in Activity.', 'Delete', async () => {
-            await api('DELETE', `/groups/${g.id}/expenses/${e.id}`, {});
-            await refresh();
+            showGroup((await api('DELETE', `/groups/${g.id}/expenses/${e.id}`, {})).group);
             toast('Deleted');
           });
         }, 'btn danger'),
@@ -403,11 +402,11 @@ function settleSheet(p) {
       submit: async (v) => {
         const amount = toPaise(v.amount);
         if (!amount) throw new Error('Enter an amount');
-        await api('PUT', `/groups/${state.group.id}/expenses/${id}`, {
+        const saved = await api('PUT', `/groups/${state.group.id}/expenses/${id}`, {
           isNew: true, kind: 'settlement', amount, paidBy: p.from, date: today(), shares: [{ memberId: p.to, amount }],
         });
         s.dismiss();
-        await refresh();
+        showGroup(saved.group);
         toast('Payment recorded');
       },
     }));
@@ -588,10 +587,10 @@ function expenseSheet(existing, draft, heard) {
         const shares = mode === 'equal' ? equalShares() : exactShares();
         if (shares.some((x) => x.amount === null)) throw new Error('Check the amounts for each person');
         if (!shares.length) throw new Error('Choose at least one person');
-        await api('PUT', `/groups/${g.id}/expenses/${id}`, { isNew: !existing, kind: 'expense', amount, description: v.description, paidBy: v.paidBy, date: v.date, shares });
+        const saved = await api('PUT', `/groups/${g.id}/expenses/${id}`, { isNew: !existing, kind: 'expense', amount, description: v.description, paidBy: v.paidBy, date: v.date, shares });
         s.dismiss();
         state.tab = 'expenses';
-        await refresh();
+        showGroup(saved.group);
         toast(existing ? 'Changes saved' : `Added ${rupees(amount)} for ${v.description.trim()}`);
       },
     }));
@@ -600,15 +599,28 @@ function expenseSheet(existing, draft, heard) {
 }
 
 // ---------- loading ----------
-let shown = '';
+let shown = '', newest = 0;
+const openGroup = () => location.hash.match(/^#g=([0-9a-f-]{36})$/)?.[1];
+function showGroup(group) {
+  newest++; // anything still loading is now out of date
+  if (openGroup() !== group.id) return;
+  state.group = group;
+  renderGroup();
+}
+// quiet: a background check, which must never cover newer data or interrupt a form.
 async function refresh({ quiet = false } = {}) {
-  const id = location.hash.match(/^#g=([0-9a-f-]{36})$/)?.[1];
-  const data = id ? await api('GET', `/groups/${id}`) : await api('GET', '/home');
-  if (location.hash.match(/^#g=([0-9a-f-]{36})$/)?.[1] !== id) return; // moved on while loading
+  const id = openGroup(), turn = quiet ? newest : ++newest;
+  const since = quiet && id && state.group?.id === id ? `?since=${state.group.version}` : '';
+  const data = await api('GET', id ? `/groups/${id}${since}` : '/home');
+  if (turn !== newest || openGroup() !== id || data.same) return;
+  if (quiet && document.querySelector('dialog[open]')) return;
+  if (id) return showGroup(data);
   const now = JSON.stringify(data);
-  if (quiet && (now === shown || document.querySelector('dialog[open]'))) return;
+  if (quiet && now === shown) return;
   shown = now;
-  if (id) { state.group = data; renderGroup(); } else { state.group = null; state.home = data; renderHome(); }
+  state.group = null;
+  state.home = data;
+  renderHome();
 }
 async function start() {
   shown = '';
@@ -643,9 +655,15 @@ window.addEventListener('hashchange', async () => {
     toast(e.message);
   }
 });
-const poll = () => { if (state.home && !document.hidden) refresh({ quiet: true }).catch(() => {}); };
+// An open group checks for other people's entries every 5 seconds; the home page every 20.
+let lastPoll = 0;
+const poll = () => {
+  if (!state.home || document.hidden || document.querySelector('dialog[open]')) return;
+  lastPoll = Date.now();
+  refresh({ quiet: true }).catch(() => {});
+};
 document.addEventListener('visibilitychange', poll);
-setInterval(poll, 20_000);
+setInterval(() => { if (openGroup() || Date.now() - lastPoll > 19_000) poll(); }, 5000);
 
 readLink();
 start();
