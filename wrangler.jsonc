@@ -7,8 +7,8 @@
     {
       "binding": "DB",
       "database_name": "hisaab-db",
-      // Filled in by `npm run setup`
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      // Not a secret. To host your own copy, put zeros here (00000000-0000-0000-0000-000000000000) and run `npm run setup`.
+      "database_id": "d0634d22-957f-47cc-a670-409ff4d16a29",
       "migrations_dir": "migrations"
     }
   ]

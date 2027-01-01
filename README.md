@@ -20,7 +20,11 @@ A browser opens so you can log in to Cloudflare. The script then creates the dat
 prints your address and a private link for creating the first account. If Cloudflare asks you to pick a
 `workers.dev` name, choose any; it becomes part of your address.
 
-Keep this folder: `wrangler.jsonc` now holds your database id. After changing code, run `npm run deploy`.
+`wrangler.jsonc` then holds your database id. If you host your own copy of this repository, first replace the
+`database_id` in that file with `00000000-0000-0000-0000-000000000000`.
+
+After setup, connect the repository in Cloudflare (**Workers & Pages → hisaab → Settings → Builds**) and every push to
+`main` goes live by itself. Changes in `migrations/` are not applied by that; run `npm run deploy` for those.
 
 ## Invite people
 
