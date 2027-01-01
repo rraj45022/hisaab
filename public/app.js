@@ -288,6 +288,19 @@ async function acceptInvite(token, before) {
     location.hash = `g=${g.id}`;
   });
 }
+async function checkForUpdates() {
+  const app = window.HisaabAndroid;
+  const latest = await fetch('/version.json', { cache: 'no-store' }).then((r) => r.json())
+    .catch(() => { throw new Error('Could not check. Look at your internet connection and try again.'); });
+  if (!app.version) { // versions before 1.2 cannot download for themselves
+    openSheet('Update available', h('p', { class: 'heard' }, `Version ${latest.name} is ready. This older app cannot download it, so just this once open the address below in Chrome and tap “Download the Android app”.`),
+      h('div', { class: 'code small' }, location.host), h('div', { class: 'row-btns' }, button('Copy address', () => copy(location.origin), 'btn main')));
+  } else if (app.version() >= latest.code) {
+    toast(`You have the latest version (${latest.name})`);
+  } else {
+    confirmSheet('Update available', `Version ${latest.name} will download in your browser. Open the file when it finishes and tap Update. Your account and expenses stay as they are.`, 'Download', async () => app.update());
+  }
+}
 function accountSheet() {
   const { user } = state.home;
   const s = openSheet(user.name, h('p', { class: 'muted' }, user.identifier),
@@ -307,6 +320,7 @@ function accountSheet() {
       },
     }),
     h('p', { class: 'hint' }, 'This also signs you out on every other device.'),
+    window.HisaabAndroid && h('div', {}, h('h3', { class: 'section' }, 'App'), button('Check for updates', checkForUpdates, 'btn wide')),
     h('div', { class: 'row-btns' }, button('Log out', async () => { await post('/logout'); signedOut(); }, 'btn danger')));
 }
 

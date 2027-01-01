@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { parseExpense } from '../public/parse.js';
 import { toPaise, splitEqually, suggestPayments } from '../public/money.js';
 import { normalizeIdentifier } from '../public/identity.js';
@@ -61,4 +62,9 @@ test('identifiers', () => {
   for (const p of ['9876543210', '+91 98765 43210', '09876543210', '91-9876543210']) assert.equal(normalizeIdentifier(p), '+919876543210');
   assert.equal(normalizeIdentifier(' A@B.com '), 'a@b.com');
   for (const bad of ['12345', 'a@b', '', null, '1234567890']) assert.equal(normalizeIdentifier(bad), null);
+});
+test('the update check knows about the current Android version', () => {
+  const gradle = readFileSync('android/app/build.gradle', 'utf8'), latest = JSON.parse(readFileSync('public/version.json', 'utf8'));
+  assert.equal(latest.code, Number(gradle.match(/versionCode (\d+)/)[1]));
+  assert.equal(latest.name, gradle.match(/versionName '([^']+)'/)[1]);
 });

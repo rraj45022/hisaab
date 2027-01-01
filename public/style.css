@@ -91,6 +91,7 @@ input:focus, select:focus { border-color: var(--accent); outline: none; }
 .error { color: var(--owe); font-weight: 550; margin-top: 14px; }
 form .btn.wide { margin-top: 22px; }
 .code { font-size: 25px; font-weight: 650; letter-spacing: .06em; text-align: center; padding: 18px 8px; margin: 18px 0; border-radius: 12px; background: var(--accent-soft); user-select: all; overflow-wrap: anywhere; }
+.code.small { font-size: 18px; letter-spacing: 0; }
 
 dialog { border: 0; padding: 0; color: var(--ink); background: var(--page); width: 100%; max-width: 560px; margin: auto auto 0; border-radius: 20px 20px 0 0; max-height: 94dvh; overflow: auto; }
 dialog::backdrop { background: rgb(20 8 13 / .55); }

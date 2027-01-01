@@ -90,6 +90,18 @@ public class MainActivityTest {
         assertTrue(shadowOf(web()).getLastEvaluatedJavascript().contains("\"error\",\"unavailable\""));
     }
 
+    @Test public void updateDownloadsFromTheSameServerOnly() throws Exception {
+        connect("hisaab.me.workers.dev");
+        Object bridge = shadowOf(web()).getJavascriptInterface("HisaabAndroid");
+        var update = bridge.getClass().getDeclaredMethod("update");
+        update.setAccessible(true);
+        update.invoke(bridge);
+        shadowOf(android.os.Looper.getMainLooper()).idle();
+        Intent sent = shadowOf(app).getNextStartedActivity();
+        assertEquals(Intent.ACTION_VIEW, sent.getAction());
+        assertEquals("https://hisaab.me.workers.dev/hisaab.apk", sent.getDataString());
+    }
+
     @Test public void backLeavesTheConnectScreen() {
         app.onBackPressed();
         assertTrue(app.isFinishing());

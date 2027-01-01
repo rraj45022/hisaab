@@ -251,6 +251,15 @@ public class MainActivity extends Activity {
         @JavascriptInterface public void startSpeech() { runOnUiThread(MainActivity.this::startListening); }
         @JavascriptInterface public void stopSpeech() { runOnUiThread(MainActivity.this::stopListening); }
 
+        @JavascriptInterface public int version() { return BuildConfig.VERSION_CODE; }
+
+        /** Downloads the newest APK with the phone's browser, which then offers to install it. */
+        @JavascriptInterface public void update() {
+            runOnUiThread(() -> {
+                try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(server + "/hisaab.apk"))); } catch (ActivityNotFoundException ignored) { }
+            });
+        }
+
         @JavascriptInterface public void copy(String text) {
             runOnUiThread(() -> getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Hisaab", text)));
         }
