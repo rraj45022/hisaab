@@ -6,7 +6,7 @@ import { parseExpense } from './parse.js';
 import { listen, voiceSupported } from './voice.js';
 
 const app = document.getElementById('app');
-const state = { home: null, group: null, contact: null, tab: 'expenses', invite: null, setup: null };
+const state = { home: null, homeTab: 'groups', group: null, contact: null, tab: 'expenses', invite: null, setup: null };
 
 // ---------- helpers ----------
 // Builds elements from plain values. Text is always inserted as text, never as HTML.
@@ -235,48 +235,49 @@ function recoverPage() {
 function signedOut() {
   document.querySelectorAll('dialog').forEach((d) => d.close());
   state.home = state.group = state.contact = null;
+  state.homeTab = 'groups';
   history.replaceState(null, '', '/');
   loginPage();
 }
 
 // ---------- home ----------
-function balanceText(net) {
-  if (!net) return h('span', { class: 'muted' }, 'Settled up');
-  return h('span', { class: `num ${net > 0 ? 'get' : 'owe'}` }, h('span', { class: 'small' }, net > 0 ? 'You get back ' : 'You owe '), rupees(net));
-}
 const summary = (net) => (net === 0 ? 'You are all settled up' : net > 0 ? 'You get back' : 'You owe');
+
+// The amount with its meaning underneath, for the right-hand side of a list row.
+const balanceCell = (net) => (net
+  ? h('span', { class: `end ${net > 0 ? 'get' : 'owe'}` }, h('span', { class: 'num' }, rupees(net)), h('br'), h('span', { class: 'small' }, net > 0 ? 'You get back' : 'You owe'))
+  : h('span', { class: 'end small muted' }, 'Settled up'));
+const homeRow = ({ name, net }, detail, hash) => h('li', {}, h('button', { class: 'item', type: 'button', onclick: () => { location.hash = hash; } },
+  h('span', { class: 'avatar', 'aria-hidden': 'true' }, [...name][0].toUpperCase()),
+  h('span', { class: 'grow' }, h('strong', {}, name), h('span', { class: 'small muted' }, detail)), balanceCell(net)));
 
 function renderHome() {
   document.title = 'Hisaab';
-  const { groups } = state.home;
-  const net = groups.reduce((n, g) => n + g.net, 0);
+  const khata = state.homeTab === 'khata', items = khata ? state.home.contacts : state.home.groups;
+  const sum = (sign) => items.reduce((n, x) => n + Math.max(0, sign * x.net), 0);
+  const figure = (label, amount) => h('div', {}, h('p', {}, label), h('div', { class: 'figure' }, rupees(amount)));
+  const tab = (id, label) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(khata === (id === 'khata')), onclick: () => { state.homeTab = id; window.scrollTo(0, 0); renderHome(); } }, label);
+  const empty = (title, text) => h('div', { class: 'empty' }, h('h2', {}, title), h('p', { class: 'muted' }, text));
   app.replaceChildren(
     h('header', { class: 'cover' }, h('div', { class: 'wrap' },
-      h('div', { class: 'bar' }, h('strong', {}, 'Hisaab'), h('button', { type: 'button', onclick: accountSheet }, 'Account')),
-      h('p', {}, state.home.contacts.length ? `In groups: ${summary(net).replace('You', 'you')}` : summary(net)), h('div', { class: 'total' }, rupees(net)))),
-    h('main', { class: 'has-dock' }, h('div', { class: 'wrap' },
-      h('h2', { class: 'section' }, 'Groups'),
-      groups.length
-        ? h('ul', { class: 'list' }, groups.map((g) => h('li', {}, h('button', { class: 'item', type: 'button', onclick: () => { location.hash = `g=${g.id}`; } },
-          h('span', { class: 'grow' }, h('strong', {}, g.name), h('span', { class: 'small muted' }, g.members === 1 ? 'Only you' : `${g.members} people`)),
-          h('span', { class: 'end' }, balanceText(g.net))))))
-        : h('div', { class: 'empty' }, h('h2', {}, 'Start with a group'), h('p', { class: 'muted' }, 'Make one for your flat, a trip or your friends, then invite them.')),
-      khataSection(), downloadApp())),
-    h('div', { class: 'dock' }, h('div', { class: 'wrap' }, button('Join with link', () => joinSheet()), button('New group', newGroupSheet, 'btn main'))));
+      h('div', { class: 'bar' }, h('h1', { class: 'brand' }, 'Hisaab'), h('button', { type: 'button', onclick: accountSheet }, 'Account')),
+      h('div', { class: 'figures' }, figure('You get back', sum(1)), figure('You owe', sum(-1))))),
+    h('nav', { class: 'tabs' }, h('div', { class: 'wrap', role: 'tablist' }, tab('groups', 'Groups'), tab('khata', 'My khata'))),
+    h('main', { class: 'has-dock' }, h('div', { class: 'wrap home' },
+      items.length > 0 && h('ul', { class: 'list' }, items.map((x) => (khata
+        ? homeRow(x, x.last ? `Last entry ${dayLabel(x.last).replace(/^(Today|Yesterday)$/, (d) => d.toLowerCase())}` : 'No entries yet', `k=${x.id}`)
+        : homeRow(x, x.members === 1 ? 'Only you' : `${x.members} people`, `g=${x.id}`)))),
+      !items.length && (khata
+        ? empty('Your private khata', 'Note down money you gave to or took from anyone. They do not need the app.')
+        : empty('Start with a group', 'Make one for your flat, a trip or your friends, then invite them.')),
+      khata && h('p', { class: 'hint private' }, 'Only you can see your khata.'),
+      !khata && downloadApp())),
+    h('div', { class: 'dock' }, h('div', { class: 'wrap' }, khata
+      ? button('Add a person', () => contactSheet(), 'btn main')
+      : [button('Join with link', () => joinSheet()), button('New group', newGroupSheet, 'btn main')])));
 }
 
 // ---------- khata: money given to or taken from anyone, kept only for me ----------
-function khataSection() {
-  const { contacts } = state.home;
-  const net = contacts.reduce((n, c) => n + c.net, 0);
-  return [
-    h('div', { class: 'section-row' }, h('h2', { class: 'section' }, 'My khata'), contacts.length > 0 && balanceText(net)),
-    contacts.length > 0 && h('ul', { class: 'list' }, contacts.map((c) => h('li', {}, h('button', { class: 'item', type: 'button', onclick: () => { location.hash = `k=${c.id}`; } },
-      h('span', { class: 'grow' }, h('strong', {}, c.name)), h('span', { class: 'end' }, balanceText(c.net)))))),
-    h('p', { class: 'hint' }, 'Money you gave or took from anyone. They do not need the app, and only you can see this.'),
-    h('div', { class: 'row-btns' }, button('Add someone to khata', () => contactSheet())),
-  ];
-}
 // Opens the phone's own contact picker, which hands over only the person chosen.
 const canPickNative = () => window.HisaabAndroid?.version?.() >= 6;
 const canPick = () => canPickNative() || (!window.HisaabAndroid && !!navigator.contacts?.select);
@@ -837,6 +838,7 @@ const openGroup = () => location.hash.match(/^#g=([0-9a-f-]{36})$/)?.[1];
 function showGroup(group) {
   newest++; // anything still loading is now out of date
   if (openGroup() !== group.id) return;
+  state.homeTab = 'groups';
   state.contact = null;
   state.group = group;
   renderGroup();
@@ -844,6 +846,7 @@ function showGroup(group) {
 function showContact(contact) {
   newest++;
   if (openContact() !== contact.id) return;
+  state.homeTab = 'khata';
   state.group = null;
   state.contact = contact;
   renderContact();

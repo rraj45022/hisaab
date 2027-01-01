@@ -337,7 +337,7 @@ const routes = {
        WHERE m.user_id = ? AND m.active = 1
        ORDER BY COALESCE((SELECT MAX(created_at) FROM activity a WHERE a.group_id = g.id), g.created_at) DESC`,
     ).bind(user.id), env.DB.prepare(
-      `SELECT c.id, c.name, COALESCE(SUM(k.amount), 0) AS net FROM contacts c LEFT JOIN khata k ON k.contact_id = c.id
+      `SELECT c.id, c.name, COALESCE(SUM(k.amount), 0) AS net, MAX(k.date) AS last FROM contacts c LEFT JOIN khata k ON k.contact_id = c.id
        WHERE c.user_id = ? GROUP BY c.id ORDER BY MAX(COALESCE(k.created_at, c.created_at)) DESC`,
     ).bind(user.id)]);
     return { user: { name: user.name, identifier: user.identifier, upi: user.upi }, groups: groups.results, contacts: contacts.results };
