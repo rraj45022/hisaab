@@ -203,7 +203,7 @@ async function registerPage() {
       return;
     }
   }
-  authPage(info ? `Join ${info.group}` : 'Set up Hisaab', info ? 'Create your account to see the shared expenses.' : 'Create the first account. You can invite everyone else after this.',
+  authPage(info?.khata ? `${info.from} shared a khata with you` : info ? `Join ${info.group}` : 'Set up Hisaab', info?.khata ? 'Create your account to see it. You will both see the same entries.' : info ? 'Create your account to see the shared expenses.' : 'Create the first account. You can invite everyone else after this.',
     form({
       fields: [field('Your name', { name: 'name', value: info?.name || '', autocomplete: 'name', maxlength: 40 }), identifierField(), newPasswordField()],
       label: 'Create account',
@@ -213,7 +213,7 @@ async function registerPage() {
         const key = await deriveKey(identifier, checkedPassword(v.password));
         const r = await post('/register', { name: v.name, identifier, key, invite: state.invite || undefined, setupCode: state.setup || undefined });
         state.invite = state.setup = null;
-        showRecovery(r.recovery, () => { history.replaceState(null, '', r.groupId ? `#g=${r.groupId}` : '/'); return start(); });
+        showRecovery(r.recovery, () => { history.replaceState(null, '', r.groupId ? `#g=${r.groupId}` : r.contactId ? `#k=${r.contactId}` : '/'); return start(); });
       },
     }),
     h('button', { class: 'link', type: 'button', onclick: loginPage }, 'I already have an account'),
@@ -262,15 +262,16 @@ function renderHome() {
     h('header', { class: 'cover' }, h('div', { class: 'wrap' },
       h('div', { class: 'bar' }, h('h1', { class: 'brand' }, 'Hisaab'), h('button', { type: 'button', onclick: accountSheet }, 'Account')),
       h('div', { class: 'figures' }, figure('You get back', sum(1)), figure('You owe', sum(-1))))),
-    h('nav', { class: 'tabs' }, h('div', { class: 'wrap', role: 'tablist' }, tab('groups', 'Groups'), tab('khata', 'My khata'))),
+    h('nav', { class: 'tabs' }, h('div', { class: 'wrap', role: 'tablist' }, tab('groups', 'Groups'), tab('khata', state.home.requests.length ? `My khata (${state.home.requests.length})` : 'My khata'))),
     h('main', { class: 'has-dock' }, h('div', { class: 'wrap home' },
+      khata && state.home.requests.length > 0 && h('ul', { class: 'list requests' }, state.home.requests.map(requestRow)),
       items.length > 0 && h('ul', { class: 'list' }, items.map((x) => (khata
-        ? homeRow(x, x.last ? `Last entry ${dayLabel(x.last).replace(/^(Today|Yesterday)$/, (d) => d.toLowerCase())}` : 'No entries yet', `k=${x.id}`)
+        ? homeRow(x, (x.shared ? 'Shared. ' : '') + (x.last ? `Last entry ${dayLabel(x.last).replace(/^(Today|Yesterday)$/, (d) => d.toLowerCase())}` : 'No entries yet'), `k=${x.id}`)
         : homeRow(x, x.members === 1 ? 'Only you' : `${x.members} people`, `g=${x.id}`)))),
       !items.length && (khata
         ? empty('Your private khata', 'Note down money you gave to or took from anyone. They do not need the app.')
         : empty('Start with a group', 'Make one for your flat, a trip or your friends, then invite them.')),
-      khata && h('p', { class: 'hint private' }, 'Only you can see your khata.'),
+      khata && h('p', { class: 'hint private' }, 'Only you can see your khata, unless you share it with someone.'),
       !khata && downloadApp())),
     h('div', { class: 'dock' }, h('div', { class: 'wrap' }, khata
       ? button('Add a person', () => contactSheet(), 'btn main')
@@ -278,6 +279,48 @@ function renderHome() {
 }
 
 // ---------- khata: money given to or taken from anyone, kept only for me ----------
+const SHARED = 'You will both see every entry and note in it, and both can add entries. Each person can change only their own entries.';
+function khataAccepted({ contactId, duplicate }) {
+  location.hash = `k=${contactId}`;
+  if (duplicate) {
+    setTimeout(() => openSheet('Check for a second record', h('p', { class: 'heard' },
+      `You already had ${duplicate} in your khata. It is still there, separate from this shared one. If both hold the same money, delete your old one so it is not counted twice.`)), 400);
+  }
+}
+const requestRow = (r) => h('li', { class: 'item' },
+  h('span', { class: 'grow' }, h('strong', {}, r.name), h('span', { class: 'small muted' }, 'Wants to share a khata with you')),
+  h('button', { class: 'mini', type: 'button', onclick: () => {
+    const s = openSheet(`Share a khata with ${r.name}?`, h('p', { class: 'heard' }, SHARED), h('div', { class: 'row-btns' },
+      button('Decline', async () => { await post(`/requests/${r.id}`, { accept: false }); s.dismiss(); await refresh(); }),
+      button('Accept', async () => { const done = await post(`/requests/${r.id}`, { accept: true }); s.dismiss(); khataAccepted(done); }, 'btn main')));
+  } }, 'Open'));
+async function shareKhataSheet(c) {
+  const { name } = await post(`/contacts/${c.id}/match`);
+  const s = openSheet(`Share with ${c.name}`, h('p', { class: 'heard' }, SHARED),
+    name && [h('h3', { class: 'section' }, 'Already on Hisaab'),
+      h('p', {}, `${c.phone} is used by “${name}”. Send a request only if that is the right person.`),
+      h('div', { class: 'row-btns' }, button('Send request', async () => {
+        await post(`/contacts/${c.id}/request`);
+        s.dismiss();
+        toast(`${name} will see your request in My khata`);
+      }, 'btn main'))],
+    h('h3', { class: 'section' }, name ? 'Or send a link' : 'Invite them'),
+    h('p', { class: 'muted' }, `The link works once, for 7 days. It lets ${c.name} log in or create an account, then opens this khata. Send it only to them.`),
+    h('div', { class: 'row-btns' }, button('Create invite link', async () => {
+      const { token } = await post(`/contacts/${c.id}/invite`);
+      s.dismiss();
+      const link = inviteLink(token), message = `Hi ${c.name}, let us keep our khata together on Hisaab. Open this link to see it: ${link}`;
+      openSheet(`Invite ${c.name}`, h('p', { class: 'heard' }, 'Your invite link is ready.'), h('div', { class: 'row-btns' },
+        button('Copy link', () => copy(link)),
+        h('a', { class: 'btn main', href: whatsappLink(c.phone, message), target: '_blank', rel: 'noopener' }, 'Send on WhatsApp')));
+    }, name ? 'btn' : 'btn main')));
+}
+function stopSharing(c) {
+  confirmSheet('Stop sharing?', `You and ${c.name} will each keep a separate copy of the entries so far. New entries will no longer be shared.`, 'Stop sharing', async () => {
+    const { id } = await post(`/contacts/${c.id}/unshare`);
+    if (id === c.id) await refresh(); else location.hash = `k=${id}`;
+  });
+}
 // Opens the phone's own contact picker, which hands over only the person chosen.
 const canPickNative = () => window.HisaabAndroid?.version?.() >= 6;
 const canPick = () => canPickNative() || (!window.HisaabAndroid && !!navigator.contacts?.select);
@@ -313,7 +356,7 @@ function contactSheet(existing) {
     if (!phone) toast('That contact has no usable mobile number');
   }));
   const s = openSheet(existing ? 'Edit person' : 'Add to khata', pick, el,
-    existing && h('div', { class: 'row-btns' }, button('Delete from khata', () => {
+    existing && !existing.shared && h('div', { class: 'row-btns' }, button('Delete from khata', () => {
       s.dismiss();
       confirmSheet(`Delete ${existing.name}?`, 'This also deletes every entry with them. It cannot be undone.', 'Delete', async () => {
         await api('DELETE', `/contacts/${existing.id}`, {});
@@ -326,16 +369,24 @@ function renderContact() {
   document.title = `${c.name} · Hisaab`;
   app.replaceChildren(
     h('header', { class: 'cover' }, h('div', { class: 'wrap' },
-      h('div', { class: 'bar' }, h('button', { type: 'button', onclick: () => { location.hash = ''; } }, '‹ My khata'), h('button', { type: 'button', onclick: () => contactSheet(c) }, 'Edit')),
+      h('div', { class: 'bar' }, h('button', { type: 'button', onclick: () => { location.hash = ''; } }, '‹ My khata'), c.mine && h('button', { type: 'button', onclick: () => contactSheet(c) }, 'Edit')),
       h('h1', {}, c.name), h('div', { class: 'total' }, rupees(c.net)), h('p', {}, summary(c.net)))),
     h('main', { class: 'has-dock' }, h('div', { class: 'wrap' },
-      c.net > 0 && h('div', { class: 'row-btns' }, h('a', { class: 'btn', href: whatsappLink(c.phone, reminder(c)), target: '_blank', rel: 'noopener' }, 'Remind on WhatsApp')),
+      (c.net > 0 || !c.shared) && h('div', { class: 'row-btns' },
+        c.net > 0 && h('a', { class: 'btn', href: whatsappLink(c.phone, reminder(c)), target: '_blank', rel: 'noopener' }, c.shared ? 'Remind on WhatsApp' : 'Remind'),
+        !c.shared && button('Share khata', () => shareKhataSheet(c))),
+      c.shared && h('p', { class: 'hint' }, `Shared: you and ${c.name} both see this. `, h('button', { class: 'link small', type: 'button', onclick: () => stopSharing(c) }, 'Stop sharing')),
       c.entries.length
-        ? [h('h2', { class: 'section' }, 'Entries'), h('ul', { class: 'list' }, c.entries.map((e) => h('li', {}, h('button', { class: 'item', type: 'button', onclick: () => entrySheet(e.amount > 0, e) },
-          h('span', { class: 'grow' }, h('strong', {}, e.amount > 0 ? 'You gave' : 'You got'), h('span', { class: 'small muted' }, [dayLabel(e.date), e.note].filter(Boolean).join(', '))),
+        ? [h('h2', { class: 'section' }, 'Entries'), h('ul', { class: 'list' }, c.entries.map((e) => h('li', {}, h('button', { class: 'item', type: 'button', onclick: () => (e.byMe ? entrySheet(e.amount > 0, e) : theirEntry(e)) },
+          h('span', { class: 'grow' }, h('strong', {}, e.amount > 0 ? 'You gave' : 'You got'), h('span', { class: 'small muted' }, [dayLabel(e.date), e.note, c.shared && !e.byMe && `added by ${c.name}`].filter(Boolean).join(', '))),
           h('span', { class: 'end num' }, rupees(e.amount))))))]
         : h('div', { class: 'empty' }, h('h2', {}, 'No entries yet'), h('p', { class: 'muted' }, `Note down what you gave ${c.name} or got from them.`)))),
     h('div', { class: 'dock' }, h('div', { class: 'wrap' }, button('You got', () => entrySheet(false)), button('You gave', () => entrySheet(true), 'btn main'))));
+}
+function theirEntry(e) {
+  const { name } = state.contact;
+  openSheet(e.amount > 0 ? `You gave ${name}` : `You got from ${name}`, h('div', { class: 'code num' }, rupees(e.amount)),
+    h('p', {}, [dayLabel(e.date), e.note].filter(Boolean).join(', ')), h('p', { class: 'hint' }, `${name} added this, so only they can change it. Ask them if it looks wrong.`));
 }
 function reminder(c) {
   const upi = state.home.user.upi;
@@ -388,6 +439,10 @@ function joinSheet() {
 async function acceptInvite(token, before) {
   const info = await post('/invite', { token });
   before?.();
+  if (info.khata) {
+    confirmSheet(`Share a khata with ${info.from}?`, SHARED, 'Accept', async () => khataAccepted(await post('/join', { token })), 'Not now');
+    return;
+  }
   confirmSheet(`Join ${info.group}?`, `You were added as ${info.name}. You will see every expense in this group.`, 'Join group', async () => {
     const g = await post('/join', { token });
     location.hash = `g=${g.id}`;
@@ -859,7 +914,10 @@ async function refresh({ quiet = false } = {}) {
   if (turn !== newest || openGroup() !== id || openContact() !== person || data.same) return;
   if (quiet && document.querySelector('dialog[open]')) return;
   if (id) return showGroup(data);
-  if (person) return showContact(data);
+  if (person) {
+    if (!quiet || JSON.stringify(data) !== JSON.stringify(state.contact)) showContact(data);
+    return;
+  }
   const now = JSON.stringify(data);
   if (quiet && now === shown) return;
   shown = now;
@@ -904,7 +962,7 @@ window.addEventListener('hashchange', async () => {
 // An open group checks for other people's entries every 5 seconds; the home page every 20.
 let lastPoll = 0;
 const poll = () => {
-  if (!state.home || document.hidden || openContact() || document.querySelector('dialog[open]')) return;
+  if (!state.home || document.hidden || (openContact() && !state.contact?.shared) || document.querySelector('dialog[open]')) return;
   lastPoll = Date.now();
   refresh({ quiet: true }).catch(() => {});
 };

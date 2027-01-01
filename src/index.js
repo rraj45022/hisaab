@@ -164,14 +164,31 @@ async function newInvite(env, memberId) {
   ).bind(memberId, await sha256(token), Date.now() + INVITE_DAYS * DAY).run();
   return token;
 }
-async function findInvite(env, token) {
+async function findGroupInvite(env, token) {
   const row = await env.DB.prepare(
     `SELECT i.member_id, m.group_id, m.name, g.name AS group_name
      FROM invites i JOIN members m ON m.id = i.member_id JOIN groups g ON g.id = m.group_id
      WHERE i.token_hash = ? AND i.expires_at > ? AND m.user_id IS NULL AND m.active = 1`,
   ).bind(await sha256(secretToken(token)), Date.now()).first();
-  return row || fail(404, 'This invite link has expired or was already used. Ask for a new one.');
+  return row;
 }
+// A link invites someone either into a group or to share a khata.
+async function findInvite(env, token) {
+  const invite = await findGroupInvite(env, token) || await env.DB.prepare(
+    `SELECT i.contact_id, c.user_id AS owner_id, u.name AS owner FROM khata_invites i
+     JOIN contacts c ON c.id = i.contact_id JOIN users u ON u.id = c.user_id
+     WHERE i.token_hash = ? AND i.expires_at > ?`,
+  ).bind(await sha256(secretToken(token)), Date.now()).first();
+  return invite || fail(404, 'This invite link has expired or was already used. Ask for a new one.');
+}
+// Spends a khata invite. The insert only happens while the invite still exists.
+const claimKhata = (env, contactId, userId) => [
+  env.DB.prepare(
+    `INSERT INTO khata_links (contact_id, peer_id) SELECT contact_id, ?2 FROM khata_invites
+     WHERE contact_id = ?1 AND expires_at > ?3 ON CONFLICT(contact_id) DO NOTHING`,
+  ).bind(contactId, userId, Date.now()),
+  env.DB.prepare('DELETE FROM khata_invites WHERE contact_id = ?').bind(contactId),
+];
 // Spends the invite and links the person to the member entry in one transaction.
 // The UPDATE only matches while the invite still exists, so a link works once.
 const claimInvite = (env, invite, tokenHash, userId, name) => [
@@ -228,7 +245,7 @@ const publicRoutes = {
   async 'POST /invite'({ env, req, body }) {
     await limit(env, `invite:${clientIp(req)}`, 60, 15 * MINUTE);
     const i = await findInvite(env, body.token);
-    return { name: i.name, group: i.group_name };
+    return i.contact_id ? { khata: true, from: i.owner } : { name: i.name, group: i.group_name };
   },
 
   // New accounts need an invite link; the very first one needs the setup code instead.
@@ -256,13 +273,13 @@ const publicRoutes = {
       env.DB.prepare(
         'INSERT INTO users (id, name, identifier, key_salt, key_hash, recovery_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
       ).bind(id, name, ident, salt, await hashKey(env, salt, key), await sha256(recovery), Date.now()),
-      ...(invite ? claimInvite(env, invite, tokenHash, id, name) : []),
+      ...(!invite ? [] : invite.contact_id ? claimKhata(env, invite.contact_id, id) : claimInvite(env, invite, tokenHash, id, name)),
     ]);
     if (invite && !results[1].meta.changes) {
       await env.DB.prepare('DELETE FROM users WHERE id = ?').bind(id).run();
       fail(409, 'This invite link was already used. Ask for a new one.');
     }
-    return { data: { recovery, groupId: invite?.group_id }, setCookie: await startSession(env, id) };
+    return { data: { recovery, groupId: invite?.group_id, contactId: invite?.contact_id }, setCookie: await startSession(env, id) };
   },
 
   async 'POST /login'({ env, req, body }) {
@@ -314,33 +331,87 @@ async function readContact(env, user, body, id = '') {
   if (same) fail(409, `That number is already in your khata as ${same.name}`);
   return { name, phone };
 }
-// Applies changes, then reads the person's page in the same trip.
+// A khata belongs to whoever created it (the owner) and may be shared with the person it is
+// about (the peer). Amounts are stored from the owner's side, so the peer sees them reversed.
+async function khataAccess(env, user, id, entryId = '') {
+  const [contact, entry] = await env.DB.batch([
+    env.DB.prepare(
+      `SELECT c.*, l.peer_id FROM contacts c LEFT JOIN khata_links l ON l.contact_id = c.id
+       WHERE c.id = ?1 AND (c.user_id = ?2 OR l.peer_id = ?2)`,
+    ).bind(id, user.id),
+    env.DB.prepare(
+      `SELECT k.contact_id, b.entry_id IS NOT NULL AS by_peer FROM khata k LEFT JOIN khata_by_peer b ON b.entry_id = k.id
+       WHERE k.id = ?`,
+    ).bind(entryId)]);
+  const c = contact.results[0] || fail(404, 'This person is not in your khata');
+  const mine = c.user_id === user.id, e = entry.results[0];
+  return { ...c, mine, entry: e && { here: e.contact_id === id, byMe: !!e.by_peer === !mine } };
+}
+function ownKhata(c, shared) {
+  if (!c.mine) fail(403, 'Only the person who started this khata can do this');
+  if (!shared && c.peer_id) fail(409, 'This khata is already shared');
+}
+// People can change only what they added themselves.
+function ownEntry(c) {
+  if (!c.entry?.here) fail(404, 'This entry no longer exists');
+  if (!c.entry.byMe) fail(403, 'Only the person who added this entry can change it');
+}
+// Applies changes, then reads the page as this person sees it, in the same trip.
 async function contactView(env, user, id, writes = []) {
   const results = await env.DB.batch([...writes,
-    env.DB.prepare('SELECT id, name, phone FROM contacts WHERE id = ? AND user_id = ?').bind(id, user.id),
     env.DB.prepare(
-      `SELECT k.id, k.amount, k.note, k.date FROM khata k JOIN contacts c ON c.id = k.contact_id
-       WHERE c.id = ? AND c.user_id = ? ORDER BY k.date DESC, k.created_at DESC`,
-    ).bind(id, user.id)]);
+      `SELECT c.id, c.user_id = ?2 AS mine, l.peer_id IS NOT NULL AS shared,
+         CASE WHEN c.user_id = ?2 THEN c.name ELSE o.name END AS name,
+         CASE WHEN c.user_id = ?2 THEN c.phone WHEN o.identifier LIKE '+%' THEN o.identifier END AS phone
+       FROM contacts c JOIN users o ON o.id = c.user_id LEFT JOIN khata_links l ON l.contact_id = c.id
+       WHERE c.id = ?1 AND (c.user_id = ?2 OR l.peer_id = ?2)`,
+    ).bind(id, user.id),
+    env.DB.prepare(
+      `SELECT k.id, k.amount, k.note, k.date, b.entry_id IS NOT NULL AS by_peer
+       FROM khata k LEFT JOIN khata_by_peer b ON b.entry_id = k.id WHERE k.contact_id = ? ORDER BY k.date DESC, k.created_at DESC`,
+    ).bind(id)]);
   const contact = results.at(-2).results[0] || fail(404, 'This person is not in your khata');
-  const entries = results.at(-1).results;
-  return { ...contact, entries, net: entries.reduce((n, e) => n + e.amount, 0) };
+  const mine = !!contact.mine;
+  const entries = results.at(-1).results.map(({ by_peer: byPeer, amount, ...e }) => ({ ...e, amount: mine ? amount : -amount, byMe: !!byPeer === !mine }));
+  return { ...contact, mine, shared: !!contact.shared, entries, net: entries.reduce((n, e) => n + e.amount, 0) };
+}
+async function acceptKhata(env, user, { contact_id: id, owner_id: ownerId }) {
+  if (ownerId === user.id) fail(409, 'This is your own link. Send it to the other person.');
+  const [already, own] = await env.DB.batch([
+    env.DB.prepare(
+      `SELECT 1 FROM khata_links l JOIN contacts c ON c.id = l.contact_id
+       WHERE (c.user_id = ?1 AND l.peer_id = ?2) OR (c.user_id = ?2 AND l.peer_id = ?1)`,
+    ).bind(ownerId, user.id),
+    env.DB.prepare(
+      `SELECT c.name FROM contacts c JOIN users o ON o.id = ?2 AND o.identifier = c.phone WHERE c.user_id = ?1`,
+    ).bind(user.id, ownerId)]);
+  if (already.results.length) fail(409, 'You two already share a khata');
+  const results = await env.DB.batch(claimKhata(env, id, user.id));
+  if (!results[0].meta.changes) fail(409, 'This invite was already used. Ask for a new one.');
+  return { contactId: id, duplicate: own.results[0]?.name };
 }
 
 // ---------- routes that need a signed-in user ----------
 const routes = {
   async 'GET /home'({ env, user }) {
-    const [groups, contacts] = await env.DB.batch([env.DB.prepare(
+    const [groups, contacts, requests] = await env.DB.batch([env.DB.prepare(
       `SELECT g.id, g.name, (${NET_SQL}) AS net,
          (SELECT COUNT(*) FROM members x WHERE x.group_id = g.id AND x.active = 1) AS members
        FROM members m JOIN groups g ON g.id = m.group_id
        WHERE m.user_id = ? AND m.active = 1
        ORDER BY COALESCE((SELECT MAX(created_at) FROM activity a WHERE a.group_id = g.id), g.created_at) DESC`,
     ).bind(user.id), env.DB.prepare(
-      `SELECT c.id, c.name, COALESCE(SUM(k.amount), 0) AS net, MAX(k.date) AS last FROM contacts c LEFT JOIN khata k ON k.contact_id = c.id
-       WHERE c.user_id = ? GROUP BY c.id ORDER BY MAX(COALESCE(k.created_at, c.created_at)) DESC`,
-    ).bind(user.id)]);
-    return { user: { name: user.name, identifier: user.identifier, upi: user.upi }, groups: groups.results, contacts: contacts.results };
+      `SELECT c.id, CASE WHEN c.user_id = ?1 THEN c.name ELSE o.name END AS name, l.peer_id IS NOT NULL AS shared,
+         COALESCE(SUM(k.amount), 0) * (CASE WHEN c.user_id = ?1 THEN 1 ELSE -1 END) AS net, MAX(k.date) AS last
+       FROM contacts c JOIN users o ON o.id = c.user_id
+       LEFT JOIN khata_links l ON l.contact_id = c.id LEFT JOIN khata k ON k.contact_id = c.id
+       WHERE c.id IN (SELECT id FROM contacts WHERE user_id = ?1 UNION SELECT contact_id FROM khata_links WHERE peer_id = ?1)
+       GROUP BY c.id ORDER BY MAX(COALESCE(k.created_at, c.created_at)) DESC`,
+    ).bind(user.id), env.DB.prepare(
+      `SELECT i.contact_id AS id, o.name FROM khata_invites i JOIN contacts c ON c.id = i.contact_id JOIN users o ON o.id = c.user_id
+       WHERE i.for_user_id = ? AND i.expires_at > ?`,
+    ).bind(user.id, Date.now())]);
+    return { user: { name: user.name, identifier: user.identifier, upi: user.upi }, groups: groups.results, contacts: contacts.results.map((c) => ({ ...c, shared: !!c.shared })), requests: requests.results };
   },
 
   async 'POST /password'({ env, user, body }) {
@@ -381,6 +452,7 @@ const routes = {
 
   async 'POST /join'({ env, user, body }) {
     const invite = await findInvite(env, body.token);
+    if (invite.contact_id) return acceptKhata(env, user, invite);
     const existing = await env.DB.prepare('SELECT active FROM members WHERE group_id = ? AND user_id = ?')
       .bind(invite.group_id, user.id).first();
     if (existing?.active) fail(409, 'You are already in this group');
@@ -491,37 +563,99 @@ const routes = {
   },
   async 'GET /contacts/:c'({ env, user, p }) { return contactView(env, user, p.c); },
   async 'PUT /contacts/:c'({ env, user, p, body }) {
+    const before = await khataAccess(env, user, p.c);
+    ownKhata(before, true);
     const c = await readContact(env, user, body, p.c);
     return contactView(env, user, p.c, [
-      env.DB.prepare('UPDATE contacts SET name = ?, phone = ? WHERE id = ? AND user_id = ?').bind(c.name, c.phone, p.c, user.id)]);
+      env.DB.prepare('UPDATE contacts SET name = ?, phone = ? WHERE id = ? AND user_id = ?').bind(c.name, c.phone, p.c, user.id),
+      // A corrected number must not leave the wrong person able to accept.
+      ...(c.phone === before.phone ? [] : [env.DB.prepare('DELETE FROM khata_invites WHERE contact_id = ?').bind(p.c)])]);
   },
   async 'DELETE /contacts/:c'({ env, user, p }) {
-    const r = await env.DB.prepare('DELETE FROM contacts WHERE id = ? AND user_id = ?').bind(p.c, user.id).run();
-    return r.meta.changes ? {} : fail(404, 'This person is no longer in your khata');
+    const c = await khataAccess(env, user, p.c);
+    if (c.peer_id) fail(409, 'Stop sharing this khata first');
+    await env.DB.prepare('DELETE FROM contacts WHERE id = ? AND user_id = ?').bind(p.c, user.id).run();
+    return {};
   },
   async 'PUT /contacts/:c/entries/:e'({ env, user, p, body }) {
-    if (!UUID.test(p.e)) fail(400, 'Invalid entry');
+    if (!/^[0-9a-f-]{32,36}$/.test(p.e)) fail(400, 'Invalid entry');
     const { amount, date } = body;
     if (!Number.isSafeInteger(amount) || amount <= 0) fail(400, 'Enter an amount');
     if (amount > MAX_AMOUNT) fail(400, 'That amount is too large');
     if (!validDate(date)) fail(400, 'Enter a valid date');
     const note = body.note ? text(body.note, 'Note', 100) : '';
-    const signed = body.gave ? amount : -amount; // positive: they owe me
-    return contactView(env, user, p.c, [body.isNew
-      ? env.DB.prepare(
-        `INSERT INTO khata (id, contact_id, amount, note, date, created_at)
-         SELECT ?, id, ?, ?, ?, ? FROM contacts WHERE id = ? AND user_id = ? ON CONFLICT(id) DO NOTHING`,
-      ).bind(p.e, signed, note, date, Date.now(), p.c, user.id)
-      : env.DB.prepare(
-        `UPDATE khata SET amount = ?, note = ?, date = ? WHERE id = ? AND contact_id = ?
-         AND EXISTS (SELECT 1 FROM contacts WHERE id = khata.contact_id AND user_id = ?)`,
-      ).bind(signed, note, date, p.e, p.c, user.id)]);
+    const c = await khataAccess(env, user, p.c, p.e);
+    const signed = !!body.gave === c.mine ? amount : -amount; // positive: the peer owes the owner
+    if (c.entry || !body.isNew) ownEntry(c);
+    if (c.entry && body.isNew) return contactView(env, user, p.c); // a retry, already saved
+    return contactView(env, user, p.c, body.isNew ? [
+      env.DB.prepare('INSERT INTO khata (id, contact_id, amount, note, date, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .bind(p.e, p.c, signed, note, date, Date.now()),
+      ...(c.mine ? [] : [env.DB.prepare('INSERT INTO khata_by_peer (entry_id) VALUES (?)').bind(p.e)]),
+    ] : [env.DB.prepare('UPDATE khata SET amount = ?, note = ?, date = ? WHERE id = ?').bind(signed, note, date, p.e)]);
   },
   async 'DELETE /contacts/:c/entries/:e'({ env, user, p }) {
-    return contactView(env, user, p.c, [env.DB.prepare(
-      `DELETE FROM khata WHERE id = ? AND contact_id = ?
-       AND EXISTS (SELECT 1 FROM contacts WHERE id = khata.contact_id AND user_id = ?)`,
-    ).bind(p.e, p.c, user.id)]);
+    ownEntry(await khataAccess(env, user, p.c, p.e));
+    return contactView(env, user, p.c, [env.DB.prepare('DELETE FROM khata WHERE id = ?').bind(p.e)]);
+  },
+
+  // Sharing. A matching number is only a hint, because numbers are not verified: the owner sees
+  // the account's name before sending a request, and the other person has to accept it.
+  async 'POST /contacts/:c/match'({ env, user, p }) {
+    await limit(env, `match:${user.id}`, 30, 60 * MINUTE);
+    const c = await khataAccess(env, user, p.c);
+    ownKhata(c);
+    const found = c.phone && await env.DB.prepare('SELECT name FROM users WHERE identifier = ? AND id <> ?').bind(c.phone, user.id).first();
+    return { name: found?.name || null };
+  },
+  async 'POST /contacts/:c/request'({ env, user, p }) {
+    const c = await khataAccess(env, user, p.c);
+    ownKhata(c);
+    const found = c.phone && await env.DB.prepare('SELECT id FROM users WHERE identifier = ? AND id <> ?').bind(c.phone, user.id).first();
+    if (!found) fail(404, 'Nobody on Hisaab uses this number yet. Send the invite link instead.');
+    await env.DB.prepare(
+      `INSERT INTO khata_invites (contact_id, token_hash, for_user_id, expires_at) VALUES (?1, ?2, ?3, ?4)
+       ON CONFLICT(contact_id) DO UPDATE SET for_user_id = ?3, expires_at = ?4`,
+    ).bind(p.c, await sha256(randomHex(32)), found.id, Date.now() + INVITE_DAYS * DAY).run();
+    return {};
+  },
+  async 'POST /contacts/:c/invite'({ env, user, p }) {
+    ownKhata(await khataAccess(env, user, p.c));
+    const token = randomHex(32);
+    await env.DB.prepare(
+      `INSERT INTO khata_invites (contact_id, token_hash, expires_at) VALUES (?1, ?2, ?3)
+       ON CONFLICT(contact_id) DO UPDATE SET token_hash = ?2, expires_at = ?3`,
+    ).bind(p.c, await sha256(token), Date.now() + INVITE_DAYS * DAY).run();
+    return { token };
+  },
+  async 'POST /requests/:c'({ env, user, p, body }) {
+    const invite = await env.DB.prepare(
+      `SELECT i.contact_id, c.user_id AS owner_id FROM khata_invites i JOIN contacts c ON c.id = i.contact_id
+       WHERE i.contact_id = ? AND i.for_user_id = ? AND i.expires_at > ?`,
+    ).bind(p.c, user.id, Date.now()).first();
+    if (!invite) fail(404, 'This request is no longer open');
+    if (body.accept) return acceptKhata(env, user, invite);
+    await env.DB.prepare('DELETE FROM khata_invites WHERE contact_id = ?').bind(p.c).run();
+    return {};
+  },
+  // Ends sharing. The owner keeps the khata and the other person gets a copy, so nobody loses records.
+  async 'POST /contacts/:c/unshare'({ env, user, p }) {
+    const c = await khataAccess(env, user, p.c);
+    if (!c.peer_id) fail(409, 'This khata is not shared');
+    const copy = crypto.randomUUID();
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO contacts (id, user_id, name, phone, created_at)
+         SELECT ?, ?, name, CASE WHEN identifier LIKE '+%' THEN identifier END, ? FROM users WHERE id = ?`,
+      ).bind(copy, c.peer_id, Date.now(), c.user_id),
+      env.DB.prepare(
+        `INSERT INTO khata (id, contact_id, amount, note, date, created_at)
+         SELECT lower(hex(randomblob(16))), ?, -amount, note, date, created_at FROM khata WHERE contact_id = ?`,
+      ).bind(copy, p.c),
+      env.DB.prepare('DELETE FROM khata_by_peer WHERE entry_id IN (SELECT id FROM khata WHERE contact_id = ?)').bind(p.c),
+      env.DB.prepare('DELETE FROM khata_links WHERE contact_id = ?').bind(p.c),
+    ]);
+    return { id: c.mine ? p.c : copy };
   },
 
   async 'DELETE /groups/:g/expenses/:e'({ env, me, p, data: [[row]] }) {
@@ -595,7 +729,7 @@ async function handleAndUpgrade(req, env) {
   try {
     return await handle(req, env);
   } catch (e) {
-    if (!/no such table: (upi_ids|contacts|khata)/.test(e.message)) throw e;
+    if (!/no such table: (upi_ids|contacts|khata|khata_links|khata_invites|khata_by_peer)\b/.test(e.message)) throw e;
     await env.DB.batch(UPGRADES.map((sql) => env.DB.prepare(sql)));
     return handle(again, env);
   }

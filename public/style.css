@@ -75,6 +75,7 @@ h1.brand { font-size: 21px; }
 .figure { font-size: clamp(22px, 7.5vw, 32px); font-weight: 650; line-height: 1.15; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .home { padding-top: 18px; }
 .avatar { flex: none; width: 42px; height: 42px; border-radius: 50%; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); font-weight: 650; }
+.requests { margin-bottom: 16px; }
 .private { text-align: center; margin-top: 14px; }
 .empty { padding: 44px 20px; text-align: center; }
 .empty h2 { margin-bottom: 6px; font-size: 21px; }

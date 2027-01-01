@@ -139,13 +139,60 @@ try {
   await c.no(404, 'PUT', `/contacts/${k}/entries/${randomUUID()}`, gave);
   await c.no(404, 'DELETE', kp);
   const ck = (await c.ok('POST', '/contacts', { name: 'Ramesh' })).id;
-  assert.equal((await c.ok('PUT', `/contacts/${ck}/entries/${ke}`, { ...gave, isNew: false, amount: 1 })).entries.length, 0);
-  assert.equal((await c.ok('DELETE', `/contacts/${ck}/entries/${ke}`)).entries.length, 0);
+  for (const isNew of [true, false]) await c.no(404, 'PUT', `/contacts/${ck}/entries/${ke}`, { ...gave, isNew, amount: 1 });
+  await c.no(404, 'DELETE', `/contacts/${ck}/entries/${ke}`);
+  assert.equal((await c.ok('GET', `/contacts/${ck}`)).entries.length, 0);
   assert.equal((await a.ok('GET', `/contacts/${k}`)).name, 'Ramesh');
   assert.deepEqual((await a.ok('GET', '/home')).contacts.map((x) => [x.name, x.net]), [['Ramesh', 30000]]);
   assert.equal((await a.ok('DELETE', kp)).net, -20000);
   await a.ok('DELETE', `/contacts/${k}`);
   await a.no(404, 'GET', `/contacts/${k}`);
+
+  // Sharing a khata, by request to a matching number and by link
+  const sk = (await c.ok('POST', '/contacts', { name: 'Asha secret nickname', phone: '9876543210' })).id, e1 = randomUUID(), e2 = randomUUID();
+  await c.ok('PUT', `/contacts/${sk}/entries/${e1}`, { ...gave, amount: 1000 });
+  assert.equal((await c.ok('POST', `/contacts/${sk}/match`)).name, 'Asha');
+  await a.no(404, 'POST', `/contacts/${sk}/match`);
+  await a.no(404, 'POST', `/requests/${sk}`, { accept: true });
+  await c.ok('POST', `/contacts/${sk}/request`);
+  await c.ok('PUT', `/contacts/${sk}`, { name: 'Asha secret nickname', phone: '9000000001' });
+  await a.no(404, 'POST', `/requests/${sk}`, { accept: true }); // correcting the number cancels the request
+  await c.ok('PUT', `/contacts/${sk}`, { name: 'Asha secret nickname', phone: '9876543210' });
+  await c.ok('POST', `/contacts/${sk}/request`);
+  await a.no(404, 'GET', `/contacts/${sk}`); // a request alone shows nothing
+  await b.no(404, 'POST', `/requests/${sk}`, { accept: true });
+  assert.deepEqual((await a.ok('GET', '/home')).requests.map((r) => r.name), ['Chitra']);
+  await a.ok('POST', `/requests/${sk}`, { accept: true });
+  let side = await a.ok('GET', `/contacts/${sk}`);
+  assert.deepEqual([side.name, side.net, side.mine, side.entries[0].byMe], ['Chitra', -1000, false, false]);
+  assert.ok(!JSON.stringify(side).includes('nickname'));
+  await a.no(403, 'PUT', `/contacts/${sk}/entries/${e1}`, { ...gave, isNew: false, amount: 1 });
+  await a.no(403, 'DELETE', `/contacts/${sk}/entries/${e1}`);
+  await a.no(403, 'PUT', `/contacts/${sk}`, { name: 'X' });
+  await a.no(409, 'DELETE', `/contacts/${sk}`);
+  await a.ok('PUT', `/contacts/${sk}/entries/${e2}`, { ...gave, amount: 400 });
+  assert.equal((await a.ok('PUT', `/contacts/${sk}/entries/${e2}`, { ...gave, amount: 400 })).net, -600);
+  side = await c.ok('GET', `/contacts/${sk}`);
+  assert.deepEqual([side.net, side.entries.find((x) => x.id === e2).byMe], [600, false]);
+  await c.no(403, 'DELETE', `/contacts/${sk}/entries/${e2}`);
+  await b.no(404, 'GET', `/contacts/${sk}`);
+  await b.no(404, 'POST', `/contacts/${sk}/unshare`);
+  assert.deepEqual((await a.ok('GET', '/home')).contacts.filter((x) => x.shared).map((x) => x.net), [-600]);
+  const again = (await a.ok('POST', '/contacts', { name: 'C' })).id;
+  await c.no(409, 'POST', '/join', { token: (await a.ok('POST', `/contacts/${again}/invite`)).token }); // one shared khata per pair
+  const copy = (await a.ok('POST', `/contacts/${sk}/unshare`)).id;
+  await a.no(404, 'GET', `/contacts/${sk}`);
+  side = await a.ok('GET', `/contacts/${copy}`);
+  assert.deepEqual([side.net, side.shared, side.entries.length], [-600, false, 2]);
+  assert.equal((await a.ok('DELETE', `/contacts/${copy}/entries/${side.entries[0].id}`)).entries.length, 1);
+  side = await c.ok('GET', `/contacts/${sk}`);
+  assert.deepEqual([side.net, side.shared, side.entries.every((x) => x.byMe)], [600, false, true]);
+  const kt = (await c.ok('POST', `/contacts/${sk}/invite`)).token, d = new Person();
+  await c.no(409, 'POST', '/join', { token: kt });
+  assert.deepEqual(await anon.ok('POST', '/invite', { token: kt }), { status: 200, khata: true, from: 'Chitra' });
+  assert.equal((await d.ok('POST', '/register', account('Dev', 'dev@x.com', { invite: kt }))).contactId, sk);
+  assert.equal((await d.ok('GET', `/contacts/${sk}`)).net, -600);
+  await b.no(404, 'POST', '/join', { token: kt });
 
   // Passwords and sessions
   const oldCookie = a.cookie;

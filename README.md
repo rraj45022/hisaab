@@ -50,7 +50,8 @@ You can type the same sentences. Nothing is saved until you press **Add expense*
 - An expense can be changed or deleted by whoever added it, whoever paid, or a group admin. Every change is listed in **Activity**.
 - Nobody can sign up without an invite link.
 
-- **My khata** is private: only you see the people and entries you add there. Picking from phone contacts saves only
+- **My khata** is private unless you share one with the person it is about. They must accept, by link or by a request to
+  their number. Then both see all its entries, and each can change only their own. Otherwise only you see it. Picking from phone contacts saves only
   the person you choose.
 
 ## Security
