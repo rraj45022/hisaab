@@ -108,9 +108,9 @@ function openSheet(title, ...content) {
   dialog.showModal();
   return Object.assign(dialog, { dismiss: close });
 }
-const confirmSheet = (title, message, label, action) => {
+const confirmSheet = (title, message, label, action, cancel = 'Cancel') => {
   const s = openSheet(title, h('p', { class: 'heard' }, message), h('div', { class: 'row-btns' },
-    button('Cancel', () => s.dismiss()), button(label, async () => { await action(); s.dismiss(); }, 'btn main')));
+    button(cancel, () => s.dismiss()), button(label, async () => { await action(); s.dismiss(); }, 'btn main')));
 };
 // The Android back button calls this first.
 window.hisaabBack = () => {
@@ -290,18 +290,35 @@ async function acceptInvite(token, before) {
     location.hash = `g=${g.id}`;
   });
 }
-async function checkForUpdates() {
+const latestVersion = () => fetch('/version.json', { cache: 'no-store' }).then((r) => r.json());
+const isOutdated = (latest) => !(window.HisaabAndroid.version?.() >= latest.code);
+function offerUpdate(latest) {
   const app = window.HisaabAndroid;
-  const latest = await fetch('/version.json', { cache: 'no-store' }).then((r) => r.json())
-    .catch(() => { throw new Error('Could not check. Look at your internet connection and try again.'); });
-  if (!app.version) { // versions before 1.2 cannot download for themselves
+  if (app.version) {
+    confirmSheet('Update available', `Version ${latest.name} will download in your browser. Open the file when it finishes and tap Update. Your account and expenses stay as they are.`, 'Download', async () => app.update(), 'Not now');
+  } else { // versions before 1.2 cannot download for themselves
     openSheet('Update available', h('p', { class: 'heard' }, `Version ${latest.name} is ready. This older app cannot download it, so just this once open the address below in Chrome and tap “Download the Android app”.`),
       h('div', { class: 'code small' }, location.host), h('div', { class: 'row-btns' }, button('Copy address', () => copy(location.origin), 'btn main')));
-  } else if (app.version() >= latest.code) {
-    toast(`You have the latest version (${latest.name})`);
-  } else {
-    confirmSheet('Update available', `Version ${latest.name} will download in your browser. Open the file when it finishes and tap Update. Your account and expenses stay as they are.`, 'Download', async () => app.update());
   }
+}
+async function checkForUpdates() {
+  const latest = await latestVersion().catch(() => { throw new Error('Could not check. Look at your internet connection and try again.'); });
+  if (isOutdated(latest)) offerUpdate(latest); else toast(`You have the latest version (${latest.name})`);
+}
+// Runs when the app is opened or returned to. Asks at most once a day, and never over a form.
+// The reminder is a cookie because the Android app keeps cookies but not local storage.
+let lastCheck = 0;
+async function remindToUpdate() {
+  if (!window.HisaabAndroid || !state.home || document.hidden || Date.now() - lastCheck < 3_600_000) return;
+  if (/(^|; )update_asked=1/.test(document.cookie)) return;
+  const latest = await latestVersion().catch(() => null);
+  if (!latest) return;
+  if (isOutdated(latest)) {
+    if (document.querySelector('dialog[open]')) return;
+    document.cookie = 'update_asked=1; Max-Age=86400; Path=/; Secure; SameSite=Strict';
+    offerUpdate(latest);
+  }
+  lastCheck = Date.now();
 }
 function upiSheet(current, after) {
   const s = openSheet('Your UPI ID', form({
@@ -739,6 +756,7 @@ async function start() {
     state.invite = null;
     await acceptInvite(token).catch((e) => toast(e.message));
   }
+  remindToUpdate();
 }
 function readLink() {
   const setup = location.hash.match(/^#setup=([\w-]+)$/)?.[1], invite = inviteToken(location.hash);
@@ -764,7 +782,7 @@ const poll = () => {
   lastPoll = Date.now();
   refresh({ quiet: true }).catch(() => {});
 };
-document.addEventListener('visibilitychange', poll);
+document.addEventListener('visibilitychange', () => { poll(); remindToUpdate(); });
 setInterval(() => { if (openGroup() || Date.now() - lastPoll > 19_000) poll(); }, 5000);
 
 readLink();
