@@ -72,6 +72,17 @@ public class MainActivityTest {
         assertEquals(Intent.ACTION_VIEW, shadowOf(app).getNextStartedActivity().getAction());
     }
 
+    @Test public void opensWhatsAppAndEmailOutsideTheApp() {
+        connect("hisaab.me.workers.dev");
+        var client = shadowOf(web()).getWebViewClient();
+        assertTrue(client.shouldOverrideUrlLoading(web(), to("https://wa.me/919876543210?text=Hi")));
+        assertEquals("https://wa.me/919876543210?text=Hi", shadowOf(app).getNextStartedActivity().getDataString());
+        assertTrue(client.shouldOverrideUrlLoading(web(), to("mailto:a@b.com?subject=Hi&body=Bill")));
+        Intent mail = shadowOf(app).getNextStartedActivity();
+        assertEquals(Intent.ACTION_SENDTO, mail.getAction());
+        assertEquals("mailto:a@b.com?subject=Hi&body=Bill", mail.getDataString());
+    }
+
     @Test public void offersToRetryWhenOffline() {
         connect("hisaab.me.workers.dev");
         shadowOf(web()).getWebViewClient().onReceivedError(web(), to("https://hisaab.me.workers.dev/"), null);

@@ -122,10 +122,14 @@ public class MainActivity extends Activity {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
-                if (parse(uri.toString()) != null && originOf(uri).equals(server)) return false;
+                if ("https".equals(uri.getScheme()) && uri.getHost() != null && originOf(uri).equals(server)) return false;
                 // Other sites never load in here, where they could reach the bridge.
                 if ("https".equals(uri.getScheme())) {
                     try { startActivity(new Intent(Intent.ACTION_VIEW, uri)); } catch (ActivityNotFoundException ignored) { }
+                }
+                // Email drafts from "Send by WhatsApp or email".
+                if ("mailto".equals(uri.getScheme())) {
+                    try { startActivity(new Intent(Intent.ACTION_SENDTO, uri)); } catch (ActivityNotFoundException ignored) { }
                 }
                 return true;
             }

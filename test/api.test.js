@@ -75,6 +75,7 @@ try {
   let view = await b.ok('GET', `/groups/${g}`);
   assert.equal(view.expenses.length, 1);
   assert.deepEqual(Object.fromEntries(view.members.map((m) => [m.name, m.net])), { Asha: 17900, Bala: -17900 });
+  assert.deepEqual(Object.fromEntries(view.members.map((m) => [m.name, m.contact])), { Asha: '+919876543210', Bala: 'bala@x.com' });
   // Background checks: cheap when nothing changed, complete when something did, closed to outsiders
   assert.deepEqual(await b.ok('GET', `/groups/${g}?since=${view.version}`), { status: 200, same: true });
   assert.equal((await b.ok('GET', `/groups/${g}?since=${view.version - 1}`)).expenses.length, 1);
@@ -105,6 +106,7 @@ try {
   await a.no(409, 'POST', `/groups/${g}/members/${am}/active`, { active: false }); // last admin
   await a.ok('POST', `/groups/${g}/members/${bm.id}/active`, { active: false });
   await b.no(404, 'GET', `/groups/${g}`);
+  assert.equal((await a.ok('GET', `/groups/${g}`)).members.find((m) => m.name === 'Bala').contact, null);
   await a.no(400, 'PUT', `/groups/${g}/expenses/${randomUUID()}`, expense(am, [[bm.id, 100]]));
   assert.equal((await a.ok('DELETE', path)).group.expenses.length, 1);
   await a.no(404, 'DELETE', path);

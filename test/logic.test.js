@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { billMessage, emailLink, whatsappLink } from '../public/message.js';
 import { parseExpense } from '../public/parse.js';
 import { calculate, toPaise, splitEqually, suggestPayments } from '../public/money.js';
 import { normalizeIdentifier } from '../public/identity.js';
@@ -76,4 +77,20 @@ test('sums in the amount', () => {
   const right = { 358: 35800, '120+80-20': 18000, '120 + 80.50': 20050, '0.1+0.2': 30, '3×45+10': 14500, '100-2*30': 4000, '1,000÷3': 33333, '10−4': 600, '100/4/5': 500, '5-5': 0 };
   for (const [sum, paise] of Object.entries(right)) assert.equal(calculate(sum), paise, sum);
   for (const bad of ['', '120+', '+5', '5++5', '5/0', '5-10', 'abc', '1+a', '1.234+1', '2(3)']) assert.equal(calculate(bad), null, bad);
+});
+test('bill messages', () => {
+  const nameOf = (id) => members.find((m) => m.id === id).name, base = { groupName: 'Flat', nameOf, date: '1 January', link: 'L' };
+  const entry = { kind: 'expense', description: 'Tea & snacks', amount: 9000, paidBy: 'Ra', shares: [{ memberId: 'Ra', amount: 4500 }, { memberId: 'Pr', amount: 4500 }] };
+  const one = billMessage({ ...base, entry, personId: 'Pr' });
+  assert.equal(one, 'Hi Priya,\nTea & snacks: ₹90\nPaid by Rahul on 1 January (Flat)\nYour share: ₹45\n\nSee it on Hisaab: L');
+  assert.match(billMessage({ ...base, entry }), /Rahul: ₹45\nPriya: ₹45/);
+  const paid = { kind: 'settlement', amount: 4500, paidBy: 'Pr', shares: [{ memberId: 'Ra', amount: 4500 }] };
+  assert.match(billMessage({ ...base, entry: paid, personId: 'Ra' }), /Priya paid you ₹45/);
+  assert.match(billMessage({ ...base, entry: paid, personId: 'Pr' }), /You paid Rahul ₹45/);
+  const wa = new URL(whatsappLink('+919876543210', one));
+  assert.equal(wa.pathname, '/919876543210');
+  assert.equal(wa.searchParams.get('text'), one);
+  const mail = new URL(emailLink('a?cc=x@b.com', 'Tea & snacks', one));
+  assert.equal(mail.searchParams.get('subject'), 'Tea & snacks');
+  assert.equal(mail.searchParams.get('cc'), null);
 });

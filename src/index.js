@@ -116,8 +116,9 @@ const NET_SQL = `
 // activity id doubles as the version of the whole group.
 const groupReads = (env, g) => [
   env.DB.prepare(
-    `SELECT id, name, is_admin AS isAdmin, active, user_id IS NOT NULL AS joined
-     FROM members WHERE group_id = ? ORDER BY name COLLATE NOCASE`,
+    `SELECT m.id, m.name, m.is_admin AS isAdmin, m.active, m.user_id IS NOT NULL AS joined,
+       CASE WHEN m.active = 1 THEN u.identifier END AS contact -- lets members send each other bills
+     FROM members m LEFT JOIN users u ON u.id = m.user_id WHERE m.group_id = ? ORDER BY m.name COLLATE NOCASE`,
   ).bind(g),
   env.DB.prepare(
     `SELECT id, kind, description, amount, paid_by AS paidBy, created_by AS createdBy, date

@@ -1,5 +1,6 @@
 import { normalizeIdentifier, deriveKey } from './identity.js';
 import { toPaise, toInput, calculate, isSum, rupees, splitEqually, suggestPayments } from './money.js';
+import { billMessage, whatsappLink, emailLink } from './message.js';
 import { parseExpense } from './parse.js';
 import { listen, voiceSupported } from './voice.js';
 
@@ -385,8 +386,31 @@ function detailSheet(e) {
           });
         }, 'btn danger'),
         !payment && button('Edit', () => { s.dismiss(); expenseSheet(e); }, 'btn main'))
-      : h('p', { class: 'hint' }, 'Only the person who added this, the payer or an admin can change it.'));
+      : h('p', { class: 'hint' }, 'Only the person who added this, the payer or an admin can change it.'),
+    othersIn(e).length > 0 && h('div', { class: 'row-btns' }, button('Send by WhatsApp or email', () => { s.dismiss(); sendSheet(e, 'Send to'); })));
   s.querySelector('.amount').classList.replace('amount', 'code');
+}
+// Everyone in an entry except me.
+const othersIn = (e) => [...new Set([e.paidBy, ...e.shares.map((s) => s.memberId)])].filter((id) => id !== state.group.me).map(member);
+function sendSheet(e, title) {
+  const g = state.group, payment = e.kind === 'settlement';
+  const message = (personId) => billMessage({
+    entry: e, groupName: g.name, nameOf: (id) => member(id).name, personId, link: `${location.origin}/#g=${g.id}`,
+    date: new Date(`${e.date}T12:00`).toLocaleDateString('en-IN', { day: 'numeric', month: 'long' }),
+  });
+  const subject = `${payment ? 'Payment' : e.description}: ${rupees(e.amount)}`;
+  const open = (label, href, cls) => h('a', { class: cls, href, ...(href.startsWith('https') && { target: '_blank', rel: 'noopener' }) }, label);
+  // App versions before 1.3 cannot open an email draft, so they get the phone's share menu.
+  const app = window.HisaabAndroid, oldApp = app && !(app.version?.() >= 4);
+  const action = (m) => !m.contact ? null
+    : m.contact[0] === '+' ? open('WhatsApp', whatsappLink(m.contact, message(m.id)), 'mini')
+      : oldApp ? h('button', { class: 'mini', type: 'button', onclick: () => share(message(m.id)) }, 'Share')
+        : open('Email', emailLink(m.contact, subject, message(m.id)), 'mini');
+  openSheet(title,
+    h('p', { class: 'muted' }, `${payment ? 'Payment' : e.description}, ${rupees(e.amount)}. The message is written for you. Just press send.`),
+    h('ul', { class: 'list spaced' }, othersIn(e).map((m) => h('li', { class: 'item' },
+      h('span', { class: 'grow' }, h('strong', {}, m.name), h('span', { class: 'small muted' }, m.contact || (m.active ? 'Has not joined yet' : 'No longer in the group'))), action(m)))),
+    h('div', { class: 'row-btns' }, open('Send to a WhatsApp group', whatsappLink('', message()), 'btn')));
 }
 function balancesTab() {
   const g = state.group, payments = suggestPayments(g.members);
@@ -623,6 +647,8 @@ function expenseSheet(existing, draft, heard) {
         state.tab = 'expenses';
         showGroup(saved.group);
         toast(existing ? 'Changes saved' : `Added ${rupees(amount)} for ${v.description.trim()}`);
+        const entry = !existing && saved.group.expenses.find((x) => x.id === id);
+        if (entry && othersIn(entry).some((m) => m.contact)) sendSheet(entry, 'Let them know?');
       },
     }));
   draw();
