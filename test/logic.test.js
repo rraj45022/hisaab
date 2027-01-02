@@ -8,6 +8,7 @@ import { parseExpense, parseKhata } from '../public/parse.js';
 import { calculate, toPaise, splitEqually, suggestPayments } from '../public/money.js';
 import { normalizeIdentifier } from '../public/identity.js';
 import { matcher, searchable } from '../public/search.js';
+import { inPeriod, byMonth, byLabel, groupSummary } from '../public/summary.js';
 
 const members = ['Rahul', 'Amit Kumar', 'Priya', 'Pooja'].map((name) => ({ id: name[0] + name[1], name }));
 const all = ['Ra', 'Am', 'Pr', 'Po'];
@@ -181,4 +182,33 @@ test('search finds entries by words, amount and date', () => {
   const group = searchable({ words: ['Goa trip'] });
   assert.ok(matcher('goa')(group) && !matcher('12')(group) && !matcher('jan')(group));
   assert.ok(matcher('रमेश')(searchable({ words: ['रमेश को'] })));
+});
+
+test('summary periods follow the calendar, also across a new year', () => {
+  const dates = ['2025-12-31', '2026-01-01', '2026-12-31', '2027-01-02'].map((date) => ({ date }));
+  const pick = (period) => dates.filter(inPeriod(period, '2027-01-15')).map((e) => e.date);
+  assert.deepEqual(pick('all').length, 4);
+  assert.deepEqual(pick('month'), ['2027-01-02']);
+  assert.deepEqual(pick('last'), ['2026-12-31']);
+  assert.deepEqual(pick('year'), ['2027-01-02']);
+});
+test('summary adds up months and items', () => {
+  const e = (date, amount, label = 'x') => ({ date, amount, label });
+  assert.deepEqual(byMonth([e('2027-01-02', 5), e('2026-11-30', 1), e('2026-11-01', 2)]), [{ month: '2026-11', amount: 3 }, { month: '2026-12', amount: 0 }, { month: '2027-01', amount: 5 }]);
+  assert.equal(byMonth([e('2020-01-01', 1), e('2026-01-01', 1)]).length, 12);
+  assert.deepEqual(byMonth([]), []);
+  const items = byLabel([e('', 5, 'Milk'), e('', 4, 'milk '), ...[8, 7, 6, 3, 2, 1].map((n) => e('', n, `i${n}`))]);
+  assert.deepEqual(items.top[0], { label: 'Milk', amount: 9, count: 2 });
+  assert.deepEqual([items.top.length, items.rest], [5, { amount: 3, count: 2 }]);
+});
+test('a group summary leaves out settling up, and a person counts only for their share', () => {
+  const list = [
+    { kind: 'expense', description: 'Rent', date: '2026-01-01', amount: 300, paidBy: 'a', shares: [{ memberId: 'a', amount: 100 }, { memberId: 'b', amount: 200 }] },
+    { kind: 'expense', description: 'Tea', date: '2026-01-02', amount: 50, paidBy: 'b', shares: [{ memberId: 'a', amount: 50 }] },
+    { kind: 'settlement', description: 'Payment', date: '2026-01-03', amount: 200, paidBy: 'b', shares: [{ memberId: 'a', amount: 200 }] }];
+  const all = groupSummary(list);
+  assert.equal(all.total, 350);
+  assert.deepEqual(all.people, [{ id: 'b', share: 200, paid: 50 }, { id: 'a', share: 150, paid: 300 }]);
+  const b = groupSummary(list, 'b');
+  assert.deepEqual([b.total, b.entries.map((x) => x.label)], [200, ['Rent']]);
 });

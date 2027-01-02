@@ -5,6 +5,7 @@ import { upiLink } from './upi.js';
 import { parseExpense, parseKhata } from './parse.js';
 import { listen, voiceSupported } from './voice.js';
 import { matcher, searchable } from './search.js';
+import { PERIODS, inPeriod, byMonth, byLabel, groupSummary } from './summary.js';
 
 const app = document.getElementById('app');
 const state = { home: null, homeTab: 'groups', group: null, contact: null, tab: 'expenses', invite: null, setup: null };
@@ -373,7 +374,7 @@ function renderContact() {
     h('header', { class: 'cover' }, h('div', { class: 'wrap' },
       h('div', { class: 'bar' }, h('button', { type: 'button', onclick: () => { location.hash = ''; } }, '‹ My khata'),
         h('div', { class: 'bar-end' }, c.entries.length > 0 && searchButton(searchContact), c.mine && h('button', { type: 'button', onclick: () => contactSheet(c) }, 'Edit'))),
-      h('h1', {}, c.name), h('div', { class: 'total' }, rupees(c.net)), h('p', {}, summary(c.net)))),
+      h('h1', {}, c.name), h('div', { class: 'total' }, rupees(c.net)), coverLine(c.net, c.entries.length > 0 && contactSummary))),
     h('main', { class: 'has-dock' }, h('div', { class: 'wrap' },
       (c.net > 0 || !c.shared) && h('div', { class: 'row-btns' },
         c.net > 0 && h('a', { class: 'btn', href: whatsappLink(c.phone, reminder(c)), target: '_blank', rel: 'noopener' }, c.shared ? 'Remind on WhatsApp' : 'Remind'),
@@ -654,6 +655,80 @@ function openFound(id) {
   if (expense) detailSheet(expense); else if (entry) openEntry(entry);
 }
 
+// ---------- summary ----------
+const coverLine = (net, open) => h('div', { class: 'cover-line' }, h('p', {}, summary(net)), open && h('button', { type: 'button', onclick: open }, 'Summary'));
+const monthName = (month) => new Date(`${month}-01T12:00`).toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
+// Rows with a bar each. All bars in a list share one scale, and every amount is written out.
+function barList(title, rows, max = Math.max(...rows.map((r) => r.amount))) {
+  return rows.length > 0 && [h('h3', { class: 'section' }, title), h('ul', { class: 'list bars' }, rows.map((r) => {
+    const bar = h('div', { class: 'meter', 'aria-hidden': 'true' });
+    bar.style.width = `${max ? (r.amount / max) * 100 : 0}%`; // set here because the content policy blocks style attributes
+    return h('li', {}, h('div', { class: 'bar-text' }, h('span', { class: 'grow' }, r.label), h('span', { class: 'num' }, rupees(r.amount))),
+      bar, r.detail && h('span', { class: 'small muted' }, r.detail));
+  }))];
+}
+const times = (n) => `${n} ${n === 1 ? 'entry' : 'entries'}`;
+function labelRows(entries) {
+  const { top, rest } = byLabel(entries);
+  return [...top.map((g) => ({ ...g, detail: g.count > 1 && times(g.count) })), ...(rest ? [{ label: 'Everything else', amount: rest.amount, detail: times(rest.count) }] : [])];
+}
+function monthRows(entries) {
+  const months = byMonth(entries);
+  return months.length > 1 ? months.map((m) => ({ label: monthName(m.month), amount: m.amount })) : [];
+}
+const monthsTitle = (title, rows) => (rows.length === 12 ? `${title}, latest 12` : title);
+const tile = (label, amount) => h('div', {}, h('p', { class: 'muted' }, label), h('div', { class: 'figure' }, rupees(amount)));
+// Filters on top, and everything below them follows the filters.
+function summarySheet(title, filters, content) {
+  const body = h('div', { 'aria-live': 'polite' });
+  const period = h('select', { onchange: () => draw() }, Object.entries(PERIODS).map(([id, label]) => h('option', { value: id }, label)));
+  const draw = () => body.replaceChildren(...[content(inPeriod(period.value, today()))].flat(9).filter(Boolean));
+  const s = openSheet(title, h('div', { class: filters.length ? 'two' : '' }, h('label', { class: 'field' }, 'Period', period), filters.map(([label, select]) => {
+    select.addEventListener('change', draw);
+    return h('label', { class: 'field' }, label, select);
+  })), body);
+  s.classList.add('tall');
+  draw();
+}
+const nothing = () => h('div', { class: 'empty' }, h('h2', {}, 'Nothing in this period'), h('p', { class: 'muted' }, 'Choose a longer period to see more.'));
+function groupSummarySheet() {
+  const g = state.group;
+  const involved = new Set(g.expenses.flatMap((e) => [e.paidBy, ...e.shares.map((s) => s.memberId)]));
+  const who = h('select', {}, h('option', { value: '' }, 'Everyone'), g.members.filter((m) => m.active || involved.has(m.id)).map((m) => h('option', { value: m.id }, nameOf(m.id))));
+  summarySheet(`${g.name} summary`, [['Person', who]], (test) => {
+    const id = who.value, { total, entries, people } = groupSummary(g.expenses.filter(test), id);
+    const of = (personId) => people.find((p) => p.id === personId) || { share: 0, paid: 0 };
+    if (!total && !of(id).paid) return nothing();
+    const owner = id === g.me ? 'Your' : `${id && nameOf(id)}’s`, months = monthRows(entries);
+    return [
+      h('div', { class: 'figures' }, id
+        ? [tile(`${owner} share`, total), tile(`${nameOf(id)} paid`, of(id).paid)]
+        : [tile('Total spent', total), tile('Your share', of(g.me).share)]),
+      barList(monthsTitle('By month', months), months),
+      !id && barList('Each person’s share', people.map((p) => ({ label: nameOf(p.id), amount: p.share, detail: `Paid ${rupees(p.paid)}` }))),
+      barList('Where it went', labelRows(entries)),
+      h('p', { class: 'hint' }, id ? `Months and items count only ${owner === 'Your' ? 'your' : owner} share. Payments to settle up are not included.` : 'Payments to settle up are not included.'),
+    ];
+  });
+}
+function contactSummary() {
+  const c = state.contact;
+  summarySheet(`${c.name} summary`, [], (test) => {
+    const all = c.entries.filter(test);
+    if (!all.length) return nothing();
+    const side = (sign) => all.filter((e) => e.amount * sign > 0).map((e) => ({ date: e.date, amount: Math.abs(e.amount), label: e.note || 'No note' }));
+    const sum = (list) => list.reduce((n, e) => n + e.amount, 0);
+    const [gave, got] = [side(1), side(-1)], net = sum(gave) - sum(got);
+    const [gaveMonths, gotMonths] = [monthRows(gave), monthRows(got)], max = Math.max(...[...gaveMonths, ...gotMonths].map((r) => r.amount));
+    return [
+      h('div', { class: 'figures' }, tile('You gave', sum(gave)), tile('You got', sum(got))),
+      h('p', { class: 'spaced' }, net === 0 ? 'You gave and got the same amount.' : net > 0 ? `You gave ${rupees(net)} more than you got.` : `You got ${rupees(net)} more than you gave.`),
+      barList(monthsTitle('You gave, by month', gaveMonths), gaveMonths, max), barList(monthsTitle('You got, by month', gotMonths), gotMonths, max),
+      barList('What you gave for', labelRows(gave)), barList('What you got for', labelRows(got)),
+    ];
+  });
+}
+
 // ---------- group ----------
 const member = (id) => state.group.members.find((m) => m.id === id);
 const nameOf = (id) => (id === state.group.me ? 'You' : member(id)?.name || 'Someone');
@@ -666,7 +741,7 @@ function renderGroup() {
   app.replaceChildren(
     h('header', { class: 'cover' }, h('div', { class: 'wrap' },
       h('div', { class: 'bar' }, h('button', { type: 'button', onclick: () => { location.hash = ''; } }, '‹ Groups'), g.expenses.length > 0 && searchButton(searchGroup)),
-      h('h1', {}, g.name), h('div', { class: 'total' }, rupees(net)), h('p', {}, summary(net)))),
+      h('h1', {}, g.name), h('div', { class: 'total' }, rupees(net)), coverLine(net, g.expenses.some((e) => e.kind === 'expense') && groupSummarySheet))),
     h('nav', { class: 'tabs' }, h('div', { class: 'wrap', role: 'tablist' }, Object.entries(TABS).map(([id, label]) =>
       h('button', { type: 'button', role: 'tab', 'aria-selected': String(state.tab === id), onclick: () => { state.tab = id; renderGroup(); } }, label)))),
     h('main', { class: 'has-dock' }, h('div', { class: 'wrap' }, { expenses: expensesTab, balances: balancesTab, members: membersTab, activity: activityTab }[state.tab]())),

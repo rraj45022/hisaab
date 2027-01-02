@@ -47,6 +47,11 @@ Tap **Search** on the home screen to look through every group and your khata, or
 search only there. Type a name, note, amount or date: “Zomato”, “Amit 500”, “12 Jan”. Every word has to match. What you
 type stays on your device.
 
+## Summary
+
+Tap **Summary** at the top of a group or a person's khata for totals by month, by person and by item. Choose a period, and
+in a group one person, to narrow it down. Entries count as the same item when their descriptions or notes match.
+
 ## Who can see and change what
 
 - Everyone in a group sees all of that group's expenses. People outside it see nothing.
