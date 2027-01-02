@@ -7,6 +7,7 @@ import { billMessage, emailLink, whatsappLink } from '../public/message.js';
 import { parseExpense, parseKhata } from '../public/parse.js';
 import { calculate, toPaise, splitEqually, suggestPayments } from '../public/money.js';
 import { normalizeIdentifier } from '../public/identity.js';
+import { matcher, searchable } from '../public/search.js';
 
 const members = ['Rahul', 'Amit Kumar', 'Priya', 'Pooja'].map((name) => ({ id: name[0] + name[1], name }));
 const all = ['Ra', 'Am', 'Pr', 'Po'];
@@ -168,4 +169,16 @@ test('a reason is not mistaken for a person', () => {
   assert.match(parseKhata('gave 500 for petrol', people).warnings[0], /check that this is for Petrol Pump/);
   const r = parseKhata('gave 500 for petrol', people, 'R');
   assert.deepEqual([r.personId, r.note, r.warnings], ['R', 'Petrol', []]);
+});
+
+test('search finds entries by words, amount and date', () => {
+  const item = searchable({ words: ['Zomato order', 'Flat 302', 'Amit Kumar', 'Café'], amount: -125050, date: '2026-01-12' });
+  for (const q of ['zom', 'ZOMATO amit', 'order zomato', 'cafe', '302', '1250', '1,250', '₹1,250.50', '₹ 1250', 'rs 1250.5', 'Rs. 1,250', '1250.', '12 jan', 'January 2026', '12th', '12/1', '12/01/26', '12-01-2026', 'zomato 1250 jan']) {
+    assert.ok(matcher(q)(item), q);
+  }
+  for (const q of ['swiggy', 'zomato swiggy', '125', '1250.51', '13 jan', 'feb', '2025', '12/2', '12/1/25', '1250th']) assert.ok(!matcher(q)(item), q);
+  for (const q of ['', '  ', ',']) assert.equal(matcher(q), null);
+  const group = searchable({ words: ['Goa trip'] });
+  assert.ok(matcher('goa')(group) && !matcher('12')(group) && !matcher('jan')(group));
+  assert.ok(matcher('रमेश')(searchable({ words: ['रमेश को'] })));
 });

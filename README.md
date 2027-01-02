@@ -41,6 +41,12 @@ After setup, connect the repository in Cloudflare (**Workers & Pages → hisaab 
 
 You can type the same sentences. Nothing is saved until you press **Add expense**.
 
+## Search
+
+Tap **Search** on the home screen to look through every group and your khata, or inside a group or a person's page to
+search only there. Type a name, note, amount or date: “Zomato”, “Amit 500”, “12 Jan”. Every word has to match. What you
+type stays on your device.
+
 ## Who can see and change what
 
 - Everyone in a group sees all of that group's expenses. People outside it see nothing.

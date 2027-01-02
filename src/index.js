@@ -414,6 +414,24 @@ const routes = {
     return { user: { name: user.name, identifier: user.identifier, upi: user.upi }, groups: groups.results, contacts: contacts.results.map((c) => ({ ...c, shared: !!c.shared })), requests: requests.results };
   },
 
+  // Every entry this person can see, for searching across groups and khata on their device.
+  async 'GET /entries'({ env, user }) {
+    const [expenses, khata] = await env.DB.batch([env.DB.prepare(
+      `SELECT e.id, e.group_id AS groupId, g.name AS groupName, e.kind, e.description, e.amount, e.date, e.created_at AS at,
+         CASE WHEN p.id = m.id THEN 'You' ELSE p.name END AS payer,
+         (SELECT GROUP_CONCAT(CASE WHEN x.id = m.id THEN 'You' ELSE x.name END, ', ')
+          FROM shares s JOIN members x ON x.id = s.member_id WHERE s.expense_id = e.id) AS people
+       FROM members m JOIN groups g ON g.id = m.group_id JOIN expenses e ON e.group_id = m.group_id JOIN members p ON p.id = e.paid_by
+       WHERE m.user_id = ? AND m.active = 1 AND e.deleted_at IS NULL`,
+    ).bind(user.id), env.DB.prepare(
+      `SELECT k.id, k.contact_id AS contactId, CASE WHEN c.user_id = ?1 THEN c.name ELSE o.name END AS name,
+         k.amount * (CASE WHEN c.user_id = ?1 THEN 1 ELSE -1 END) AS amount, k.note, k.date, k.created_at AS at
+       FROM contacts c JOIN users o ON o.id = c.user_id JOIN khata k ON k.contact_id = c.id
+       WHERE c.id IN (SELECT id FROM contacts WHERE user_id = ?1 UNION SELECT contact_id FROM khata_links WHERE peer_id = ?1)`,
+    ).bind(user.id)]);
+    return { expenses: expenses.results, khata: khata.results };
+  },
+
   async 'POST /password'({ env, user, body }) {
     await limit(env, `password:${user.id}`, 10, 15 * MINUTE);
     const row = await env.DB.prepare('SELECT key_salt, key_hash FROM users WHERE id = ?').bind(user.id).first();

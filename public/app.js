@@ -4,6 +4,7 @@ import { billMessage, whatsappLink, emailLink } from './message.js';
 import { upiLink } from './upi.js';
 import { parseExpense, parseKhata } from './parse.js';
 import { listen, voiceSupported } from './voice.js';
+import { matcher, searchable } from './search.js';
 
 const app = document.getElementById('app');
 const state = { home: null, homeTab: 'groups', group: null, contact: null, tab: 'expenses', invite: null, setup: null };
@@ -236,6 +237,7 @@ function signedOut() {
   document.querySelectorAll('dialog').forEach((d) => d.close());
   state.home = state.group = state.contact = null;
   state.homeTab = 'groups';
+  lastSearch = {};
   history.replaceState(null, '', '/');
   loginPage();
 }
@@ -260,7 +262,7 @@ function renderHome() {
   const empty = (title, text) => h('div', { class: 'empty' }, h('h2', {}, title), h('p', { class: 'muted' }, text));
   app.replaceChildren(
     h('header', { class: 'cover' }, h('div', { class: 'wrap' },
-      h('div', { class: 'bar' }, h('h1', { class: 'brand' }, 'Hisaab'), h('button', { type: 'button', onclick: accountSheet }, 'Account')),
+      h('div', { class: 'bar' }, h('h1', { class: 'brand' }, 'Hisaab'), h('div', { class: 'bar-end' }, searchButton(searchAll), h('button', { type: 'button', onclick: accountSheet }, 'Account'))),
       h('div', { class: 'figures' }, figure('You get back', sum(1)), figure('You owe', sum(-1))))),
     h('nav', { class: 'tabs' }, h('div', { class: 'wrap', role: 'tablist' }, tab('groups', 'Groups'), tab('khata', state.home.requests.length ? `My khata (${state.home.requests.length})` : 'My khata'))),
     h('main', { class: 'has-dock' }, h('div', { class: 'wrap home' },
@@ -369,7 +371,8 @@ function renderContact() {
   document.title = `${c.name} · Hisaab`;
   app.replaceChildren(
     h('header', { class: 'cover' }, h('div', { class: 'wrap' },
-      h('div', { class: 'bar' }, h('button', { type: 'button', onclick: () => { location.hash = ''; } }, '‹ My khata'), c.mine && h('button', { type: 'button', onclick: () => contactSheet(c) }, 'Edit')),
+      h('div', { class: 'bar' }, h('button', { type: 'button', onclick: () => { location.hash = ''; } }, '‹ My khata'),
+        h('div', { class: 'bar-end' }, c.entries.length > 0 && searchButton(searchContact), c.mine && h('button', { type: 'button', onclick: () => contactSheet(c) }, 'Edit'))),
       h('h1', {}, c.name), h('div', { class: 'total' }, rupees(c.net)), h('p', {}, summary(c.net)))),
     h('main', { class: 'has-dock' }, h('div', { class: 'wrap' },
       (c.net > 0 || !c.shared) && h('div', { class: 'row-btns' },
@@ -377,13 +380,14 @@ function renderContact() {
         !c.shared && button('Share khata', () => shareKhataSheet(c))),
       c.shared && h('p', { class: 'hint' }, `Shared: you and ${c.name} both see this. `, h('button', { class: 'link small', type: 'button', onclick: () => stopSharing(c) }, 'Stop sharing')),
       c.entries.length
-        ? [h('h2', { class: 'section' }, 'Entries'), h('ul', { class: 'list' }, c.entries.map((e) => h('li', {}, h('button', { class: 'item', type: 'button', onclick: () => (e.byMe ? entrySheet(e.amount > 0, e) : theirEntry(e)) },
+        ? [h('h2', { class: 'section' }, 'Entries'), h('ul', { class: 'list' }, c.entries.map((e) => h('li', {}, h('button', { class: 'item', type: 'button', onclick: () => openEntry(e) },
           h('span', { class: 'grow' }, h('strong', {}, e.amount > 0 ? 'You gave' : 'You got'), h('span', { class: 'small muted' }, [dayLabel(e.date), e.note, c.shared && !e.byMe && `added by ${c.name}`].filter(Boolean).join(', '))),
           h('span', { class: 'end num' }, rupees(e.amount))))))]
         : h('div', { class: 'empty' }, h('h2', {}, 'No entries yet'), h('p', { class: 'muted' }, `Note down what you gave ${c.name} or got from them.`)))),
     h('div', { class: 'dock' }, h('div', { class: 'wrap' }, h('button', { class: 'btn mic-btn', type: 'button', 'aria-label': 'Say an entry', onclick: () => khataVoiceSheet(c) }, micIcon()),
       button('You got', () => entrySheet(false)), button('You gave', () => entrySheet(true), 'btn main'))));
 }
+const openEntry = (e) => (e.byMe ? entrySheet(e.amount > 0, e) : theirEntry(e));
 function theirEntry(e) {
   const { name } = state.contact;
   openSheet(e.amount > 0 ? `You gave ${name}` : `You got from ${name}`, h('div', { class: 'code num' }, rupees(e.amount)),
@@ -567,6 +571,89 @@ function accountSheet() {
     h('div', { class: 'row-btns' }, button('Log out', async () => { await post('/logout'); signedOut(); }, 'btn danger')));
 }
 
+// ---------- search ----------
+const MAX_RESULTS = 50;
+// lastSearch keeps the words after a result is opened, so the next result is one tap away.
+// foundEntry is the result to open once its group or khata has loaded.
+let lastSearch = {}, foundEntry = null;
+const searchButton = (onclick) => h('button', { type: 'button', onclick }, 'Search');
+
+const expenseResult = (e, place) => ({
+  title: e.kind === 'settlement' ? `${e.payer} paid ${e.people === 'You' ? 'you' : e.people}` : e.description,
+  detail: [place, e.kind === 'settlement' ? 'Settled up' : `${e.payer} paid`, dayLabel(e.date)],
+  words: [e.kind === 'settlement' ? 'payment' : e.description, e.people], amount: e.amount, date: e.date,
+});
+const khataResult = (e, name, place) => ({
+  title: e.amount > 0 ? `You gave ${name}` : `You got from ${name}`,
+  detail: [place, e.note, dayLabel(e.date)], words: [], amount: e.amount, date: e.date,
+});
+// load returns { places, entries }; each has a title, detail and open().
+function searchSheet({ title, scope, load }) {
+  let data = null;
+  const input = h('input', { type: 'search', 'aria-label': 'Search', placeholder: 'Name, note, amount or date', value: lastSearch[scope] || '', autocomplete: 'off', autocapitalize: 'none', enterkeyhint: 'search', maxlength: 100, oninput: () => draw() });
+  const status = h('p', { class: 'hint', role: 'status' }), results = h('div');
+  const s = openSheet(title, h('form', { role: 'search', onsubmit: (e) => { e.preventDefault(); input.blur(); } }, input), status, results);
+  s.classList.add('search');
+  const row = (x) => h('li', {}, h('button', { class: 'item', type: 'button', onclick: () => { lastSearch[scope] = input.value; s.dismiss(); x.open(); } },
+    h('span', { class: 'grow' }, h('strong', {}, x.title), h('span', { class: 'small muted' }, x.detail.filter(Boolean).join(', '))),
+    x.amount !== undefined && h('span', { class: 'end num' }, rupees(x.amount))));
+  const section = (label, items) => items.length > 0 && [h('h3', { class: 'section' }, label), h('ul', { class: 'list' }, items.map(row))];
+  function draw() {
+    const test = matcher(input.value);
+    results.replaceChildren();
+    if (!test) { status.textContent = 'Try “Zomato”, “500” or “12 Jan”. Use more words to narrow it down, like “Zomato Jan”.'; return; }
+    if (!data) { status.textContent = 'Loading…'; return; }
+    const [places, entries] = [data.places, data.entries].map((list) => list.filter((x) => test(x.index)));
+    status.textContent = !places.length && !entries.length ? 'Nothing found. Check the spelling or try fewer words.'
+      : entries.length > MAX_RESULTS ? `Showing the latest ${MAX_RESULTS} of ${entries.length} transactions. Add a word to narrow it down.`
+        : entries.length ? `${entries.length} transaction${entries.length === 1 ? '' : 's'} found` : 'No transactions found';
+    results.append(...[section('Groups and people', places), section('Transactions', entries.slice(0, MAX_RESULTS))].flat(2).filter(Boolean));
+  }
+  const ready = (found) => {
+    const index = (x) => ({ ...x, index: searchable({ ...x, words: [x.title, ...x.detail, ...(x.words || [])] }) });
+    data = { places: found.places.map(index), entries: found.entries.map(index) };
+    draw();
+  };
+  draw();
+  input.focus();
+  input.select();
+  Promise.resolve(load()).then(ready).catch((e) => { status.textContent = e.message; status.classList.add('error'); input.disabled = true; });
+}
+function searchAll() {
+  const { groups, contacts } = state.home;
+  const go = (hash, entry) => () => { foundEntry = entry || null; location.hash = hash; };
+  searchSheet({
+    title: 'Search', scope: 'home',
+    load: async () => {
+      const { expenses, khata } = await api('GET', '/entries');
+      return {
+        places: [...groups.map((g) => ({ title: g.name, detail: ['Group'], open: go(`g=${g.id}`) })), ...contacts.map((c) => ({ title: c.name, detail: ['My khata'], open: go(`k=${c.id}`) }))],
+        entries: [
+          ...expenses.map((e) => ({ ...expenseResult(e, e.groupName), at: e.at, open: go(`g=${e.groupId}`, e.id) })),
+          ...khata.map((e) => ({ ...khataResult(e, e.name, 'My khata'), at: e.at, open: go(`k=${e.contactId}`, e.id) })),
+        ].sort((a, b) => (a.date === b.date ? b.at - a.at : a.date < b.date ? 1 : -1)),
+      };
+    },
+  });
+}
+function searchGroup() {
+  const g = state.group;
+  searchSheet({
+    title: `Search ${g.name}`, scope: g.id,
+    load: () => ({ places: [], entries: g.expenses.map((e) => ({
+      ...expenseResult({ ...e, payer: nameOf(e.paidBy), people: e.shares.map((x) => nameOf(x.memberId)).join(', ') }), open: () => detailSheet(e),
+    })) }),
+  });
+}
+function searchContact() {
+  const c = state.contact;
+  searchSheet({ title: `Search ${c.name}`, scope: c.id, load: () => ({ places: [], entries: c.entries.map((e) => ({ ...khataResult(e, c.name), open: () => openEntry(e) })) }) });
+}
+function openFound(id) {
+  const expense = state.group?.expenses.find((e) => e.id === id), entry = state.contact?.entries.find((e) => e.id === id);
+  if (expense) detailSheet(expense); else if (entry) openEntry(entry);
+}
+
 // ---------- group ----------
 const member = (id) => state.group.members.find((m) => m.id === id);
 const nameOf = (id) => (id === state.group.me ? 'You' : member(id)?.name || 'Someone');
@@ -578,7 +665,7 @@ function renderGroup() {
   document.title = `${g.name} · Hisaab`;
   app.replaceChildren(
     h('header', { class: 'cover' }, h('div', { class: 'wrap' },
-      h('div', { class: 'bar' }, h('button', { type: 'button', onclick: () => { location.hash = ''; } }, '‹ Groups')),
+      h('div', { class: 'bar' }, h('button', { type: 'button', onclick: () => { location.hash = ''; } }, '‹ Groups'), g.expenses.length > 0 && searchButton(searchGroup)),
       h('h1', {}, g.name), h('div', { class: 'total' }, rupees(net)), h('p', {}, summary(net)))),
     h('nav', { class: 'tabs' }, h('div', { class: 'wrap', role: 'tablist' }, Object.entries(TABS).map(([id, label]) =>
       h('button', { type: 'button', role: 'tab', 'aria-selected': String(state.tab === id), onclick: () => { state.tab = id; renderGroup(); } }, label)))),
@@ -1021,7 +1108,12 @@ window.addEventListener('hashchange', async () => {
   if (!state.home) return;
   if (!location.hash) state.tab = 'expenses';
   window.scrollTo(0, 0);
-  try { await refresh(); } catch (e) {
+  const found = foundEntry;
+  foundEntry = null;
+  try {
+    await refresh();
+    if (found) openFound(found);
+  } catch (e) {
     if (e.status === 404) history.replaceState(null, '', '/'), await refresh().catch(() => {});
     toast(e.message);
   }

@@ -97,6 +97,12 @@ try {
   await a.no(400, 'PUT', `/groups/${g}/expenses/${randomUUID()}`, expense(am, [[am, 200], [bm.id, -100]]));
   await a.no(400, 'PUT', `/groups/${g}/expenses/${randomUUID()}`, expense(am, [[am, 0.5], [bm.id, 0.5]]));
 
+  // Search lists only what each person can see
+  await anon.no(401, 'GET', '/entries');
+  const found = (await b.ok('GET', '/entries')).expenses;
+  assert.deepEqual(found.map((x) => [x.id, x.groupName, x.payer, x.people.split(', ').sort().join()]), [[id, 'Flat', 'Asha', 'Asha,You']]);
+  assert.deepEqual((await c.ok('GET', '/entries')).expenses, []);
+
   // Someone outside the group sees and changes nothing
   await c.no(404, 'GET', `/groups/${g}`);
   await c.no(404, 'PUT', path, { ...e, isNew: false });
@@ -117,10 +123,12 @@ try {
   await a.no(409, 'POST', `/groups/${g}/members/${am}/active`, { active: false }); // last admin
   await a.ok('POST', `/groups/${g}/members/${bm.id}/active`, { active: false });
   await b.no(404, 'GET', `/groups/${g}`);
+  assert.deepEqual((await b.ok('GET', '/entries')).expenses, []); // nor by searching, after leaving
   assert.equal((await a.ok('GET', `/groups/${g}`)).members.find((m) => m.name === 'Bala').contact, null);
   await a.no(400, 'PUT', `/groups/${g}/expenses/${randomUUID()}`, expense(am, [[bm.id, 100]]));
   assert.equal((await a.ok('DELETE', path)).group.expenses.length, 1);
   await a.no(404, 'DELETE', path);
+  assert.ok(!(await a.ok('GET', '/entries')).expenses.some((x) => x.id === id));
   assert.equal((await a.ok('GET', `/groups/${g}`)).expenses.length, 1);
 
   // Khata is private to its owner
@@ -174,6 +182,10 @@ try {
   assert.equal((await a.ok('PUT', `/contacts/${sk}/entries/${e2}`, { ...gave, amount: 400 })).net, -600);
   side = await c.ok('GET', `/contacts/${sk}`);
   assert.deepEqual([side.net, side.entries.find((x) => x.id === e2).byMe], [600, false]);
+  const khataOf = async (who) => (await who.ok('GET', '/entries')).khata.filter((x) => x.contactId === sk).map((x) => [x.name, x.amount]).sort((x, y) => x[1] - y[1]);
+  assert.deepEqual(await khataOf(a), [['Chitra', -1000], ['Chitra', 400]]);
+  assert.deepEqual(await khataOf(c), [['Asha secret nickname', -400], ['Asha secret nickname', 1000]]);
+  assert.deepEqual((await b.ok('GET', '/entries')).khata, []);
   await c.no(403, 'DELETE', `/contacts/${sk}/entries/${e2}`);
   await b.no(404, 'GET', `/contacts/${sk}`);
   await b.no(404, 'POST', `/contacts/${sk}/unshare`);

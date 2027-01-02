@@ -35,6 +35,8 @@ button { cursor: pointer; border: 0; background: none; }
 .cover { background: var(--cover); color: var(--cover-ink); padding: calc(env(safe-area-inset-top) + 8px) 0 24px; }
 .bar { display: flex; align-items: center; justify-content: space-between; min-height: 48px; gap: 8px; }
 .bar button { min-height: 48px; padding: 0 12px; margin: 0 -12px; color: var(--cover-ink); font-weight: 550; }
+.bar-end { display: flex; margin-right: -12px; }
+.bar-end button { margin: 0; }
 .cover.intro { padding-top: calc(env(safe-area-inset-top) + 28px); }
 .cover h1 { font-size: 30px; overflow-wrap: anywhere; }
 .cover .total { font-size: 44px; font-weight: 650; line-height: 1.1; margin-top: 12px; font-variant-numeric: tabular-nums; }
@@ -110,6 +112,8 @@ form .btn.wide { margin-top: 22px; }
 dialog { border: 0; padding: 0; color: var(--ink); background: var(--page); width: 100%; max-width: 560px; margin: auto auto 0; border-radius: 20px 20px 0 0; max-height: 94dvh; overflow: auto; }
 dialog::backdrop { background: rgb(20 8 13 / .55); }
 @media (min-width: 640px) { dialog { margin: auto; border-radius: 20px; } }
+.search { height: 94dvh; } /* fixed, so it does not jump while typing */
+.search input { -webkit-appearance: none; appearance: none; }
 .sheet { padding: 20px 20px calc(24px + env(safe-area-inset-bottom)); }
 .sheet-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .sheet-head h2 { font-size: 23px; overflow-wrap: anywhere; }
