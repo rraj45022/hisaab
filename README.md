@@ -49,8 +49,10 @@ type stays on your device.
 
 ## Summary
 
-Tap **Summary** at the top of a group or a person's khata for totals by month, by person and by item. Choose a period, and
+Tap **Summary** at the top of a group or a person's khata for totals by month, person, category and item. Choose a period, and
 in a group one person, to narrow it down. Entries count as the same item when their descriptions or notes match.
+Categories such as Food, Travel and Bills are guessed from the words in each entry (`public/categories.js`); tap one to see
+what is in it.
 
 ## Who can see and change what
 

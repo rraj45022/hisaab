@@ -116,7 +116,9 @@ dialog::backdrop { background: rgb(20 8 13 / .55); }
 .cover-line button { min-height: 44px; margin: -6px 0; padding: 6px 18px; border-radius: 10px; border: 1.5px solid var(--cover-soft); color: var(--cover-ink); font-weight: 600; }
 .tall { height: 94dvh; }
 .tall .figures { margin-top: 22px; }
-.bars li { padding: 12px 16px; }
+.bar-row { display: block; width: 100%; padding: 12px 16px; text-align: left; }
+button.bar-row:focus-visible { outline-offset: -3px; }
+button.bar-row:active { background: var(--accent-soft); }
 .bar-text { display: flex; justify-content: space-between; gap: 12px; }
 .bar-text .grow { min-width: 0; overflow-wrap: anywhere; }
 .meter { height: 8px; margin: 6px 0 2px; border-radius: 0 4px 4px 0; background: var(--accent); }

@@ -6,6 +6,7 @@ import { parseExpense, parseKhata } from './parse.js';
 import { listen, voiceSupported } from './voice.js';
 import { matcher, searchable } from './search.js';
 import { PERIODS, inPeriod, byMonth, byLabel, groupSummary } from './summary.js';
+import { OTHER, byCategory } from './categories.js';
 
 const app = document.getElementById('app');
 const state = { home: null, homeTab: 'groups', group: null, contact: null, tab: 'expenses', invite: null, setup: null };
@@ -663,14 +664,29 @@ function barList(title, rows, max = Math.max(...rows.map((r) => r.amount))) {
   return rows.length > 0 && [h('h3', { class: 'section' }, title), h('ul', { class: 'list bars' }, rows.map((r) => {
     const bar = h('div', { class: 'meter', 'aria-hidden': 'true' });
     bar.style.width = `${max ? (r.amount / max) * 100 : 0}%`; // set here because the content policy blocks style attributes
-    return h('li', {}, h('div', { class: 'bar-text' }, h('span', { class: 'grow' }, r.label), h('span', { class: 'num' }, rupees(r.amount))),
-      bar, r.detail && h('span', { class: 'small muted' }, r.detail));
+    return h('li', {}, h(r.open ? 'button' : 'div', r.open ? { class: 'bar-row', type: 'button', onclick: r.open } : { class: 'bar-row' },
+      h('div', { class: 'bar-text' }, h('span', { class: 'grow' }, r.label), h('span', { class: 'num' }, rupees(r.amount))),
+      bar, r.detail && h('span', { class: 'small muted' }, r.detail)));
   }))];
 }
 const times = (n) => `${n} ${n === 1 ? 'entry' : 'entries'}`;
 function labelRows(entries) {
   const { top, rest } = byLabel(entries);
   return [...top.map((g) => ({ ...g, detail: g.count > 1 && times(g.count) })), ...(rest ? [{ label: 'Everything else', amount: rest.amount, detail: times(rest.count) }] : [])];
+}
+// Left out when nothing could be sorted, because one bar called Other says nothing.
+function categoryRows(entries) {
+  const groups = byCategory(entries);
+  return groups.every((g) => g.category === OTHER) ? [] : groups.map((g) => ({
+    label: g.category, amount: g.amount, detail: `${times(g.entries.length)} ›`, open: () => categorySheet(g),
+  }));
+}
+function categorySheet({ category, amount, entries }) {
+  openSheet(category, h('div', { class: 'code num' }, rupees(amount)),
+    h('ul', { class: 'list' }, entries.map((e) => h('li', { class: 'item' },
+      h('span', { class: 'grow' }, h('strong', {}, e.label), h('span', { class: 'small muted' }, dayLabel(e.date))), h('span', { class: 'end num' }, rupees(e.amount))))),
+    h('p', { class: 'hint' }, category === OTHER ? 'Hisaab could not tell what these were for. Adding a word like “dinner”, “cab” or “electricity” to an entry moves it to a category.'
+      : 'Hisaab picks the category from the words in each entry. To move one, edit its words.'));
 }
 function monthRows(entries) {
   const months = byMonth(entries);
@@ -706,7 +722,8 @@ function groupSummarySheet() {
         : [tile('Total spent', total), tile('Your share', of(g.me).share)]),
       barList(monthsTitle('By month', months), months),
       !id && barList('Each person’s share', people.map((p) => ({ label: nameOf(p.id), amount: p.share, detail: `Paid ${rupees(p.paid)}` }))),
-      barList('Where it went', labelRows(entries)),
+      barList('By category', categoryRows(entries)),
+      barList('Biggest items', labelRows(entries)),
       h('p', { class: 'hint' }, id ? `Months and items count only ${owner === 'Your' ? 'your' : owner} share. Payments to settle up are not included.` : 'Payments to settle up are not included.'),
     ];
   });
@@ -724,7 +741,8 @@ function contactSummary() {
       h('div', { class: 'figures' }, tile('You gave', sum(gave)), tile('You got', sum(got))),
       h('p', { class: 'spaced' }, net === 0 ? 'You gave and got the same amount.' : net > 0 ? `You gave ${rupees(net)} more than you got.` : `You got ${rupees(net)} more than you gave.`),
       barList(monthsTitle('You gave, by month', gaveMonths), gaveMonths, max), barList(monthsTitle('You got, by month', gotMonths), gotMonths, max),
-      barList('What you gave for', labelRows(gave)), barList('What you got for', labelRows(got)),
+      barList('You gave, by category', categoryRows(gave)), barList('What you gave for', labelRows(gave)),
+      barList('You got, by category', categoryRows(got)), barList('What you got for', labelRows(got)),
     ];
   });
 }

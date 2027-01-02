@@ -8,6 +8,7 @@ import { parseExpense, parseKhata } from '../public/parse.js';
 import { calculate, toPaise, splitEqually, suggestPayments } from '../public/money.js';
 import { normalizeIdentifier } from '../public/identity.js';
 import { matcher, searchable } from '../public/search.js';
+import { byCategory, categoryOf } from '../public/categories.js';
 import { inPeriod, byMonth, byLabel, groupSummary } from '../public/summary.js';
 
 const members = ['Rahul', 'Amit Kumar', 'Priya', 'Pooja'].map((name) => ({ id: name[0] + name[1], name }));
@@ -211,4 +212,23 @@ test('a group summary leaves out settling up, and a person counts only for their
   assert.deepEqual(all.people, [{ id: 'b', share: 200, paid: 50 }, { id: 'a', share: 150, paid: 300 }]);
   const b = groupSummary(list, 'b');
   assert.deepEqual([b.total, b.entries.map((x) => x.label)], [200, ['Rent']]);
+});
+
+test('categories are guessed from the words of an entry', () => {
+  const cases = {
+    Food: ['Zomato order', 'Dinner bill', 'Snacks', '2 pizzas', 'Domino’s', 'Café', 'Uber Eats', 'Bill for lunch', 'Ice cream', 'Chicken with rice', 'Dinner at airport'],
+    Groceries: ['Groceries', 'Milk', 'sabzi', 'Swiggy Instamart', 'D-Mart', 'Vegetables', 'Eggs'],
+    Travel: ['Cab to airport', 'Petrol', 'Train tickets', 'Hotel', 'Rent a car', 'Ola', 'Metro recharge', 'Uber', 'Buses', 'Cab to restaurant'],
+    Bills: ['Electricity bill', 'Wifi', 'Jio recharge', 'Gas', 'Bill'],
+    Home: ['Rent', 'Room rent', 'Maid', 'House help'],
+    Shopping: ['Amazon order', 'Shoes', 'Dresses'],
+    Health: ['Medicines', 'doctor fees'],
+    Fun: ['Movie tickets', 'Amazon Prime', 'Netflix'],
+    Gifts: ['Birthday gift for mom'],
+    Education: ['School fees', 'Books'],
+    Other: ['Loan', 'No note', 'Steamer', 'Carpet', '500', 'Ramesh', ''],
+  };
+  for (const [category, labels] of Object.entries(cases)) for (const label of labels) assert.equal(categoryOf(label), category, label);
+  const groups = byCategory([['Loan', 900], ['Milk', 100], ['Cab', 300], ['bread', 50]].map(([label, amount]) => ({ label, amount })));
+  assert.deepEqual(groups.map((g) => [g.category, g.amount, g.entries.length]), [['Travel', 300, 1], ['Groceries', 150, 2], ['Other', 900, 1]]);
 });
